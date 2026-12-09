@@ -92,6 +92,13 @@ final class GammaDimmer {
     private struct Table { var r: [CGGammaValue]; var g: [CGGammaValue]; var b: [CGGammaValue] }
     private var originals: [CGDirectDisplayID: Table] = [:]
     private(set) var factors: [CGDirectDisplayID: Double] = [:]
+    /// Per-channel white-balance gains in linear light (1 = unchanged).
+    private(set) var gains: [CGDirectDisplayID: (r: Double, g: Double, b: Double)] = [:]
+
+    private func isActive(_ id: CGDirectDisplayID) -> Bool {
+        let f = factors[id] ?? 1, g = gains[id] ?? (1, 1, 1)
+        return f < 1 || g.r < 1 || g.g < 1 || g.b < 1
+    }
 
     private func readTable(_ id: CGDirectDisplayID) -> Table? {
         let capacity = CGDisplayGammaTableCapacity(id)
@@ -105,8 +112,10 @@ final class GammaDimmer {
 
     private func expected(_ id: CGDirectDisplayID) -> Table? {
         guard let o = originals[id] else { return nil }
-        let f = CGGammaValue(factors[id] ?? 1)
-        return Table(r: o.r.map { $0 * f }, g: o.g.map { $0 * f }, b: o.b.map { $0 * f })
+        let f = factors[id] ?? 1, g = gains[id] ?? (1, 1, 1)
+        // The table holds gamma-encoded values: a linear-light gain k becomes k^(1/2.2) here.
+        let fr = CGGammaValue(f * pow(g.r, 1 / 2.2)), fg = CGGammaValue(f * pow(g.g, 1 / 2.2)), fb = CGGammaValue(f * pow(g.b, 1 / 2.2))
+        return Table(r: o.r.map { $0 * fr }, g: o.g.map { $0 * fg }, b: o.b.map { $0 * fb })
     }
 
     private func write(_ id: CGDirectDisplayID) {
@@ -120,18 +129,25 @@ final class GammaDimmer {
         write(id)
     }
 
+    func setGains(_ id: CGDirectDisplayID, _ g: (r: Double, g: Double, b: Double)) {
+        if originals[id] == nil { originals[id] = readTable(id) }
+        gains[id] = g
+        write(id)
+    }
+
     /// After a display reconfiguration or a colour-profile change macOS reloads the tables;
     /// re-read the fresh ones and dim them again.
     func rebase() {
-        guard factors.values.contains(where: { $0 < 1 }) else { originals.removeAll(); return }
+        let active = Set(factors.keys).union(gains.keys).filter(isActive)
+        guard !active.isEmpty else { originals.removeAll(); return }
         CGDisplayRestoreColorSyncSettings()
         originals.removeAll()
-        for id in factors.keys { originals[id] = readTable(id); write(id) }
+        for id in active { originals[id] = readTable(id); write(id) }
     }
 
     /// Something else (Night Shift, a profile change) may have replaced our table: put the dimming back.
     func verify() {
-        for (id, f) in factors where f < 1 {
+        for id in Set(factors.keys).union(gains.keys) where isActive(id) {
             guard let current = readTable(id), let want = expected(id) else { continue }
             let probe = current.r.count / 2
             if probe < want.r.count, abs(current.r[probe] - want.r[probe]) > 0.002 {
@@ -141,7 +157,7 @@ final class GammaDimmer {
         }
     }
 
-    func forget(_ id: CGDirectDisplayID) { originals[id] = nil; factors[id] = nil }
+    func forget(_ id: CGDirectDisplayID) { originals[id] = nil; factors[id] = nil; gains[id] = nil }
 }
 
 /// Brightness for external displays: DDC when the monitor accepts it, otherwise software dimming.
@@ -158,22 +174,41 @@ final class ExternalBrightness {
     private var pendingWrite: [CGDirectDisplayID: Int] = [:]
     var onChange: (() -> Void)?
 
-    private func key(_ id: CGDirectDisplayID) -> String {
-        "brightness.\(CGDisplayVendorNumber(id)).\(CGDisplayModelNumber(id)).\(CGDisplaySerialNumber(id))"
+    /// Colour temperature per display (kelvin) and the display's own white, from its EDID.
+    private(set) var warmth: [CGDirectDisplayID: Double] = [:]
+    private(set) var nativeKelvin: [CGDirectDisplayID: Double] = [:]
+    private var gamuts: [CGDirectDisplayID: Gamut] = [:]
+
+    /// "Follow built-in brightness": external level = built-in level × ratio.
+    private(set) var followRatio: [CGDirectDisplayID: Double] = [:]
+    private var builtInID: CGDirectDisplayID?
+    private var lastBuiltIn: Double?
+    private var followTimer: Timer?
+
+    private func id(_ id: CGDirectDisplayID) -> String {
+        "\(CGDisplayVendorNumber(id)).\(CGDisplayModelNumber(id)).\(CGDisplaySerialNumber(id))"
     }
+    private func key(_ id: CGDirectDisplayID) -> String { "brightness." + self.id(id) }
 
     /// Call whenever the display list changes.
     func sync(with displays: [DisplayInfo]) {
         let external = displays.filter { $0.isPhysicalExternal && $0.mirrors == 0 }
         let ids = Set(external.map(\.id))
+        builtInID = displays.first(where: \.isBuiltIn)?.id
         for id in methods.keys where !ids.contains(id) {
             methods[id] = nil; values[id] = nil; channels[id] = nil; gamma.forget(id)
+            warmth[id] = nil; followRatio[id] = nil
         }
         for d in external where methods[d.id] == nil {
             methods[d.id] = .probing
             let stored = UserDefaults.standard.object(forKey: key(d.id)) as? Double
             values[d.id] = stored ?? 1
             let id = d.id
+            let details = Identity.monitor(id, fallbackName: d.name)
+            gamuts[id] = details.gamut
+            nativeKelvin[id] = (details.gamut?.whiteKelvin).map { min(max($0, 5000), 9300) } ?? 6500
+            if let k = UserDefaults.standard.object(forKey: "warmth." + self.id(id)) as? Double { applyWarmth(id, k) }
+            if let r = UserDefaults.standard.object(forKey: "follow." + self.id(id)) as? Double { followRatio[id] = r }
             let vendor = CGDisplayVendorNumber(id), model = CGDisplayModelNumber(id)
             queue.async { [weak self] in
                 let channel = DDCChannel.find(vendor: vendor, model: model)
@@ -194,6 +229,7 @@ final class ExternalBrightness {
             }
         }
         gamma.rebase()
+        updateFollowTimer()
     }
 
     func set(_ id: CGDirectDisplayID, _ value: Double) {
@@ -225,6 +261,69 @@ final class ExternalBrightness {
         default:
             break
         }
+    }
+
+    // MARK: Warmth (white balance)
+
+    /// Sets the display's white to `kelvin`, using the display's own primaries. Its native white = no change.
+    func setWarmth(_ id: CGDirectDisplayID, _ kelvin: Double?) {
+        if let kelvin {
+            UserDefaults.standard.set(kelvin, forKey: "warmth." + self.id(id))
+            applyWarmth(id, kelvin)
+        } else {
+            UserDefaults.standard.removeObject(forKey: "warmth." + self.id(id))
+            warmth[id] = nil
+            gamma.setGains(id, (1, 1, 1))
+        }
+    }
+
+    private func applyWarmth(_ id: CGDirectDisplayID, _ kelvin: Double) {
+        warmth[id] = kelvin
+        let native = nativeKelvin[id] ?? 6500
+        gamma.setGains(id, WhiteBalance.gains(kelvin: kelvin, native: native, gamut: gamuts[id]))
+    }
+
+    func native(_ id: CGDirectDisplayID) -> Double { nativeKelvin[id] ?? 6500 }
+
+    // MARK: Follow the built-in display
+
+    func setFollow(_ id: CGDirectDisplayID, _ on: Bool) {
+        if on, let b = builtInID, let level = BuiltInBrightness.get(b) {
+            let ratio = level > 0.05 ? min(max(value(id) / level, 0.2), 3) : 1
+            followRatio[id] = ratio
+            UserDefaults.standard.set(ratio, forKey: "follow." + self.id(id))
+            lastBuiltIn = level
+        } else {
+            followRatio[id] = nil
+            UserDefaults.standard.removeObject(forKey: "follow." + self.id(id))
+        }
+        updateFollowTimer()
+    }
+
+    /// The user moved this display's own slider while following: keep the new offset.
+    func rebaseFollow(_ id: CGDirectDisplayID) {
+        guard followRatio[id] != nil, let b = builtInID, let level = BuiltInBrightness.get(b), level > 0.05 else { return }
+        followRatio[id] = min(max(value(id) / level, 0.2), 3)
+        UserDefaults.standard.set(followRatio[id], forKey: "follow." + self.id(id))
+    }
+
+    private func updateFollowTimer() {
+        let needed = !followRatio.isEmpty && builtInID != nil
+        if needed, followTimer == nil {
+            followTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.followTick() }
+        } else if !needed {
+            followTimer?.invalidate(); followTimer = nil
+        }
+    }
+
+    private func followTick() {
+        guard let b = builtInID, let level = BuiltInBrightness.get(b) else { return }
+        if let last = lastBuiltIn, abs(last - level) < 0.004 { return }
+        lastBuiltIn = level
+        for (id, ratio) in followRatio where methods[id] == .ddc || methods[id] == .software {
+            set(id, min(max(level * ratio, 0.02), 1))
+        }
+        onChange?()
     }
 
     func method(_ id: CGDirectDisplayID) -> Method { methods[id] ?? .probing }

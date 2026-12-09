@@ -1,0 +1,315 @@
+import AppKit
+import SwiftUI
+
+// README and social images, rendered from the real panel views with made-up demo data
+// (`Prism --marketing <folder>`). Demo mode never reads or changes anything on the Mac.
+
+extension Model {
+    static func demo() -> Model {
+        let m = Model()
+        m.isDemo = true
+        let builtIn: CGDirectDisplayID = 1, monitor: CGDirectDisplayID = 2, pad: CGDirectDisplayID = 3
+        m.displays = [
+            DisplayInfo(id: builtIn, name: "Built-in Liquid Retina XDR Display", isBuiltIn: true, isSidecar: false,
+                        isAirPlay: false, isMain: true, mirrors: 0),
+            DisplayInfo(id: monitor, name: "Horizon 27 4K", isBuiltIn: false, isSidecar: false,
+                        isAirPlay: false, isMain: false, mirrors: 0),
+            DisplayInfo(id: pad, name: "iPad Pro", isBuiltIn: false, isSidecar: true,
+                        isAirPlay: false, isMain: false, mirrors: 0),
+        ]
+        m.builtInBrightness = 0.74
+        m.externalBrightness = [monitor: 0.62]
+        m.externalMethod = [monitor: .ddc]
+        m.darkMode = true
+        m.nightShift = false
+        m.trueTone = true
+        m.trueToneAvailable = true
+        let names = ["Apple XDR Display (P3-1600 nits)", "Apple Display (P3-500 nits)", "HDR Video (P3-ST 2084)",
+                     "HDTV Video (BT.709-BT.1886)", "NTSC Video (BT.601 SMPTE-C)", "PAL & SECAM Video (BT.601 EBU)",
+                     "Digital Cinema (P3-DCI)", "Digital Cinema (P3-D65)", "Design & Print (P3-D50)",
+                     "Photography (P3-D65)", "Internet & Web (sRGB)"]
+        m.presets = names.enumerated().map { PresetInfo(id: $0.offset, name: $0.element, detail: "", group: 1) }
+        m.activePreset = m.presets[0]
+        m.profiles = ["Adobe RGB (1998)", "Display P3", "Generic RGB Profile", "Rec. ITU-R BT.709-5", "sRGB IEC61966-2.1"]
+            .map { ProfileInfo(name: $0, url: URL(fileURLWithPath: "/demo/\($0).icc")) }
+        m.currentProfile = [builtIn: "Color LCD", monitor: "Horizon 27 4K"]
+        m.iPads = [IPadInfo(id: "demo-ipad", name: "iPad Pro", model: "iPad Pro", connected: true)]
+        m.selectedIPadID = "demo-ipad"
+        m.mirrorSourceID = builtIn
+        m.linkState = .unlinked
+        m.accessibilityTrusted = true
+        m.clamshellEnabled = true
+        m.clamshellStatus = .active
+        m.clamshellHelperInstalled = true
+        m.launchAtLogin = true
+        m.macName = "MacBook Pro (16-inch)"
+        m.macChip = "Apple M4 Max"
+        m.screenDetails[builtIn] = ScreenDetails(maker: "Apple", model: "Built-in Liquid Retina XDR Display",
+                                                 diagonalInches: 16.2, pixels: "3456 × 2234", refresh: 120, gamut: .displayP3)
+        m.screenDetails[monitor] = ScreenDetails(
+            maker: nil, model: "Horizon 27 4K", diagonalInches: 27, pixels: "3840 × 2160", refresh: 144,
+            made: "Week 9, 2025",
+            gamut: Gamut(red: .init(x: 0.676, y: 0.317), green: .init(x: 0.272, y: 0.664),
+                         blue: .init(x: 0.150, y: 0.058), white: .init(x: 0.3127, y: 0.3290)),
+            hdr: "HDR10 · 600 nits peak", connection: "DisplayPort", bitDepth: 10)
+        m.nativeWarmth = [monitor: 6500]
+        m.warmth = [monitor: 5900]
+        m.following = [monitor]
+        return m
+    }
+}
+
+// MARK: - Scene pieces
+
+/// An original abstract wallpaper: light splitting into colour across a deep night sky.
+struct Wallpaper: View {
+    var variant = 0
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            let palettes: [[Color]] = [
+                [Color(red: 0.36, green: 0.20, blue: 0.95), Color(red: 0.95, green: 0.25, blue: 0.62),
+                 Color(red: 1.0, green: 0.55, blue: 0.20), Color(red: 0.10, green: 0.62, blue: 1.0)],
+                [Color(red: 0.10, green: 0.55, blue: 1.0), Color(red: 0.40, green: 0.25, blue: 0.95),
+                 Color(red: 0.10, green: 0.85, blue: 0.75), Color(red: 0.95, green: 0.30, blue: 0.70)],
+                [Color(red: 0.95, green: 0.35, blue: 0.30), Color(red: 0.55, green: 0.22, blue: 0.95),
+                 Color(red: 1.0, green: 0.70, blue: 0.25), Color(red: 0.25, green: 0.45, blue: 1.0)],
+                [Color(red: 0.15, green: 0.75, blue: 0.55), Color(red: 0.20, green: 0.40, blue: 1.0),
+                 Color(red: 0.75, green: 0.30, blue: 0.95), Color(red: 1.0, green: 0.60, blue: 0.30)],
+            ]
+            let c = palettes[variant % palettes.count]
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.03, green: 0.04, blue: 0.10), Color(red: 0.06, green: 0.05, blue: 0.16)],
+                               startPoint: .top, endPoint: .bottom)
+                Ellipse().fill(c[0]).frame(width: w * 0.75, height: h * 0.85).position(x: w * 0.18, y: h * 0.30).opacity(0.70)
+                Ellipse().fill(c[1]).frame(width: w * 0.55, height: h * 0.70).position(x: w * 0.55, y: h * 0.78).opacity(0.60)
+                Ellipse().fill(c[2]).frame(width: w * 0.45, height: h * 0.55).position(x: w * 0.92, y: h * 0.95).opacity(0.55)
+                Ellipse().fill(c[3]).frame(width: w * 0.50, height: h * 0.60).position(x: w * 0.88, y: h * 0.12).opacity(0.50)
+            }
+            .blur(radius: min(w, h) * 0.16)
+            .overlay(
+                // A faint diagonal beam, the "prism" light.
+                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.10), .white.opacity(0)],
+                               startPoint: UnitPoint(x: 0.25, y: 0), endPoint: UnitPoint(x: 0.6, y: 1))
+                    .blendMode(BlendMode.plusLighter)
+            )
+            .clipped()
+        }
+    }
+}
+
+/// A Liquid Glass–style panel: the wallpaper behind it, blurred and tinted, with a bright rim.
+/// It measures where it sits on the canvas, so the blurred backdrop lines up with the wallpaper.
+struct GlassPanel<Content: View>: View {
+    let canvas: CGSize
+    var variant = 0
+    var radius: CGFloat = 22
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .background(alignment: .topLeading) {
+                GeometryReader { g in
+                    let f = g.frame(in: .named("canvas"))
+                    Wallpaper(variant: variant)
+                        .frame(width: canvas.width, height: canvas.height)
+                        .blur(radius: 24)
+                        .offset(x: -f.minX, y: -f.minY)
+                }
+                .overlay(Color(red: 0.08, green: 0.08, blue: 0.12).opacity(0.55))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.08), .white.opacity(0.16)],
+                                                 startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 34, y: 18)
+    }
+}
+
+/// The right end of a macOS menu bar, with Prism's item highlighted.
+struct MenuBarStrip: View {
+    var prismX: CGFloat
+    var width: CGFloat
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(width: width, height: 40)
+            HStack(spacing: 18) {
+                ZStack {
+                    Capsule().fill(Color.white.opacity(0.22)).frame(width: 36, height: 22)
+                    Image(systemName: "sun.max").font(.system(size: 14, weight: .semibold))
+                }
+                Image(systemName: "battery.75percent").font(.system(size: 15))
+                Image(systemName: "wifi").font(.system(size: 13, weight: .semibold))
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .semibold))
+                Image(systemName: "switch.2").font(.system(size: 13, weight: .semibold))
+                Text("Tue 8 Dec  9:41").font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(height: 30)
+            .offset(x: prismX - 18)
+        }
+    }
+}
+
+/// The panel's content area, as in the app (320 pt wide, 10 pt vertical padding).
+struct PanelBody<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        content().padding(.vertical, 10).frame(width: 320, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct Headline: View {
+    let eyebrow: String
+    let title: String
+    let text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(eyebrow.uppercased()).font(.system(size: 13, weight: .bold)).tracking(2)
+                .foregroundStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.75, blue: 1), Color(red: 0.95, green: 0.6, blue: 1)],
+                                                startPoint: .leading, endPoint: .trailing))
+            Text(title).font(.system(size: 46, weight: .bold)).tracking(-1).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.system(size: 18.5, weight: .regular)).foregroundStyle(.white.opacity(0.8))
+                .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Scenes
+
+enum Marketing {
+    static let size = CGSize(width: 1000, height: 640)
+
+    /// Text on the left, the panel on the right, both centred vertically.
+    @MainActor
+    static func feature<P: View>(variant: Int, eyebrow: String, title: String, text: String,
+                                 @ViewBuilder panel: () -> P) -> some View {
+        let content = panel()
+        return ZStack {
+            Wallpaper(variant: variant)
+            HStack(alignment: .center, spacing: 0) {
+                Headline(eyebrow: eyebrow, title: title, text: text).frame(width: 470, alignment: .leading)
+                Spacer(minLength: 40)
+                GlassPanel(canvas: size, variant: variant) { PanelBody { content } }
+            }
+            .padding(.horizontal, 66)
+        }
+    }
+
+    @MainActor
+    static func render(to dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+        // Hero: the icon and name on the left, the panel dropping from the menu bar on the right.
+        let hero = demoModel(.main)
+        save(ZStack(alignment: .topLeading) {
+            Wallpaper(variant: 0)
+            MenuBarStrip(prismX: 670, width: size.width)
+            GlassPanel(canvas: size) { PanelBody { MainPage(model: hero) } }
+                .offset(x: 510, y: 38)
+            VStack(alignment: .leading, spacing: 18) {
+                Image(nsImage: DevTools.iconImage(size: 300)).resizable().frame(width: 104, height: 104)
+                    .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
+                Text("Prism").font(.system(size: 84, weight: .bold)).tracking(-2.5).foregroundStyle(.white)
+                Text("Every display setting\non your Mac, one click away.")
+                    .font(.system(size: 27, weight: .medium)).foregroundStyle(.white.opacity(0.84)).lineSpacing(4)
+            }
+            .offset(x: 70, y: 150)
+        }, size: size, to: dir + "/hero.png")
+
+        let presets = demoModel(.builtIn)
+        save(feature(variant: 1, eyebrow: "Pro display modes", title: "Reference presets.\nOne click.",
+                     text: "Switch the built-in display between Apple XDR, Photography, Design & Print, HDTV Video and Digital Cinema modes, and choose the colour profile for every screen.") {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailHeader(title: "Built-in Liquid Retina XDR Display") {}
+                MacCard(model: presets)
+                SectionTitle(text: "Preset")
+                ForEach(presets.presets) { p in CheckRow(title: p.name, checked: p.id == 0) {} }
+            }
+        }, size: size, to: dir + "/presets.png")
+
+        let monitor = demoModel(.external(2))
+        save(feature(variant: 2, eyebrow: "Know your screens", title: "Every monitor,\nidentified.",
+                     text: "Prism reads what each display reports about itself: maker, model, size, colour gamut, white point and HDR. Then it helps the monitor match your Mac, with brightness that follows the built-in screen and white balance worked out from the panel's own primaries.") {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailHeader(title: "Horizon 27 4K") {}
+                ScreenCard(details: monitor.screenDetails[2]!, reference: .displayP3, referenceName: "Your Mac")
+                MatchSection(model: monitor, id: 2)
+            }
+        }, size: size, to: dir + "/identify.png")
+
+        let pad = demoModel(.iPad)
+        save(feature(variant: 3, eyebrow: "Sidecar + Universal Control", title: "Your iPad,\nthree ways.",
+                     text: "Extend your desktop onto it, mirror any display to it, or link your keyboard and trackpad so one pointer moves across both. Prism shows your iPad by its own name.") {
+            IPadPage(model: pad)
+        }, size: size, to: dir + "/ipad.png")
+
+        let lid = demoModel(.main)
+        save(feature(variant: 0, eyebrow: "Lid closed on battery", title: "Close the lid.\nKeep working.",
+                     text: "macOS only keeps running with the lid closed while it's on the charger. Prism lifts that limit, but only while an external display is connected. Unplug the display, run the battery low, leave the Mac idle or quit Prism, and it sleeps as usual.") {
+            VStack(alignment: .leading, spacing: 0) {
+                ClamshellSection(model: lid)
+                PanelDivider()
+                SectionTitle(text: "All the admin rule allows, nothing else:")
+                Text("/usr/bin/pmset -a disablesleep 0\n/usr/bin/pmset -a disablesleep 1")
+                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(.white.opacity(0.92))
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.35)))
+                    .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 6)
+            }
+        }, size: size, to: dir + "/lid.png")
+
+        // Social preview (GitHub's recommended 1280 × 640).
+        let social = CGSize(width: 1280, height: 640)
+        let soc = demoModel(.main)
+        save(ZStack(alignment: .topLeading) {
+            Wallpaper(variant: 0)
+            HStack(spacing: 28) {
+                Image(nsImage: DevTools.iconImage(size: 300)).resizable().frame(width: 132, height: 132)
+                    .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Prism").font(.system(size: 100, weight: .bold)).tracking(-3).foregroundStyle(.white)
+                    Text("Every display setting on your Mac,\none click away.")
+                        .font(.system(size: 30, weight: .medium)).foregroundStyle(.white.opacity(0.84))
+                }
+            }
+            .offset(x: 80, y: 200)
+            GlassPanel(canvas: social) { PanelBody { MainPage(model: soc) } }
+                .offset(x: 890, y: 70)
+        }, size: social, scale: 1, to: dir + "/social.png")
+
+        // The icon on its own.
+        if let tiff = DevTools.iconImage(size: 512).tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: dir + "/icon.png"))
+        }
+    }
+
+    @MainActor
+    private static func demoModel(_ page: Page) -> Model {
+        let m = Model.demo()
+        m.page = page
+        return m
+    }
+
+    @MainActor
+    private static func save<V: View>(_ view: V, size: CGSize, scale: CGFloat = 2, to path: String) {
+        let content = view
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .coordinateSpace(name: "canvas")
+            .clipped()
+            .environment(\.colorScheme, .dark)
+            .tint(Color(red: 0.04, green: 0.52, blue: 1))
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        guard let image = renderer.cgImage else { print("render failed: \(path)"); return }
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: path))
+        print("Wrote \(path) (\(image.width)×\(image.height), \(png.count / 1024) KB)")
+    }
+}

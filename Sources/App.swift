@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onSizeChange = { [weak self] size in self?.fit(size) }
         ExternalBrightness.shared.onChange = { [weak self] in self?.model.refresh() }
         ClamshellKeeper.shared.onChange = { [weak self] in self?.model.refresh() }
+        UniversalControlStatus.shared.onChange = { [weak self] in self?.model.refresh() }
+        UniversalControlStatus.shared.start()
         model.refreshDisplays()
         ClamshellKeeper.shared.start()
 

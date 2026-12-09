@@ -122,7 +122,7 @@ struct RoundToggle: View {
                 ZStack {
                     Circle().fill(fill).frame(width: 40, height: 40)
                     if busy {
-                        ProgressView().controlSize(.small)
+                        Spinner(size: 16)
                     } else {
                         Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(iconColor)
                     }
@@ -140,6 +140,60 @@ struct RoundToggle: View {
         .disabled(!enabled || busy)
         .onHover { hover.on = $0 }
     }
+}
+
+/// An on/off switch drawn in SwiftUI (matches the panel, and renders in snapshots).
+struct PanelSwitch: View {
+    let isOn: Bool
+    let action: (Bool) -> Void
+
+    var body: some View {
+        Button { action(!isOn) } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule().fill(isOn ? Color.accentColor : Color.primary.opacity(0.2))
+                Circle().fill(Color.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .padding(2)
+            }
+            .frame(width: 36, height: 21)
+            .animation(.easeOut(duration: 0.15), value: isOn)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+/// A small capsule button in the panel's style.
+struct PillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold))
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.22 : 0.13)))
+    }
+}
+
+/// A small activity indicator drawn in SwiftUI.
+struct Spinner: View {
+    var size: CGFloat = 14
+    @StateObject private var clock = SpinnerClock()
+    var body: some View {
+        Circle()
+            .trim(from: 0.12, to: 0.88)
+            .stroke(Color.primary.opacity(0.7), style: StrokeStyle(lineWidth: size / 7, lineCap: .round))
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(clock.angle))
+    }
+}
+
+final class SpinnerClock: ObservableObject {
+    @Published var angle = 0.0
+    private var timer: Timer?
+    init() {
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.angle += 12 }
+    }
+    deinit { timer?.invalidate() }
 }
 
 struct PanelDivider: View {
@@ -167,7 +221,7 @@ struct CheckRow: View {
         HoverRow(action: action) {
             HStack(spacing: 8) {
                 Group {
-                    if busy { ProgressView().controlSize(.mini) }
+                    if busy { Spinner(size: 10) }
                     else { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).opacity(checked ? 1 : 0) }
                 }
                 .frame(width: 14)
@@ -204,10 +258,11 @@ struct BoundedList<Content: View>: View {
     let rows: Int
     var rowHeight: CGFloat = 30
     var maxHeight: CGFloat = 300
+    var scrolls = true
     @ViewBuilder var content: () -> Content
     var body: some View {
         let h = min(CGFloat(rows) * rowHeight, maxHeight)
-        if CGFloat(rows) * rowHeight > maxHeight {
+        if scrolls && CGFloat(rows) * rowHeight > maxHeight {
             ScrollView { VStack(alignment: .leading, spacing: 0) { content() } }.frame(height: h)
         } else {
             VStack(alignment: .leading, spacing: 0) { content() }
@@ -263,7 +318,7 @@ struct MainPage: View {
                 }
                 RoundToggle(title: "Night Shift", symbol: "moon.stars.fill", isOn: model.nightShift,
                             enabled: model.nightShiftSupported) { model.toggleNightShift() }
-                RoundToggle(title: "True Tone", symbol: "sun.max.fill", isOn: model.trueTone,
+                RoundToggle(title: "True Tone", symbol: "sun.max.fill", isOn: model.trueTone && model.trueToneAvailable,
                             status: model.trueToneAvailable ? nil : "Unavailable",
                             enabled: model.trueToneAvailable) { model.toggleTrueTone() }
             }
@@ -376,15 +431,14 @@ struct ClamshellSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
-                Toggle("", isOn: Binding(get: { model.clamshellEnabled }, set: { model.setClamshell($0) }))
-                    .toggleStyle(.switch).labelsHidden().controlSize(.small)
+                PanelSwitch(isOn: model.clamshellEnabled) { model.setClamshell($0) }
             }
             if let msg = model.clamshellMessage {
                 Text(msg).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             if model.clamshellStatus == .active {
                 Button("Sleep Now") { model.sleepNow() }
-                    .controlSize(.small)
+                    .buttonStyle(PillButtonStyle())
                     .help("While Prism holds sleep off, the Apple menu's Sleep can't work. Use this instead.")
                     .padding(.leading, 40)
             }
@@ -414,10 +468,11 @@ struct BuiltInPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DetailHeader(title: model.builtIn?.name ?? "Built-in Display") { model.page = .main }
+            MacCard(model: model)
             if let b = model.builtIn {
                 if !model.presets.isEmpty {
                     SectionTitle(text: "Preset")
-                    BoundedList(rows: model.presets.count, maxHeight: 250) {
+                    BoundedList(rows: model.presets.count, maxHeight: 250, scrolls: !model.isDemo) {
                         ForEach(model.presets) { p in
                             CheckRow(title: p.name, checked: model.activePreset?.id == p.id,
                                      busy: model.busyPreset == p.id) { model.choosePreset(p) }
@@ -428,7 +483,7 @@ struct BuiltInPage: View {
                 ProfileList(model: model, id: b.id)
             }
         }
-        .onAppear { if let b = model.builtIn { model.loadDetails(for: b.id) } }
+        .onAppear { if let b = model.builtIn, !model.isDemo { model.loadDetails(for: b.id) } }
     }
 }
 
@@ -440,6 +495,12 @@ struct ExternalPage: View {
         let name = model.displays.first { $0.id == id }?.name ?? "Display"
         VStack(alignment: .leading, spacing: 0) {
             DetailHeader(title: name) { model.page = .main }
+            if let details = model.screenDetails[id] {
+                ScreenCard(details: details, reference: model.builtIn.flatMap { model.screenDetails[$0.id]?.gamut } ?? .displayP3,
+                           referenceName: model.builtIn == nil ? "Display P3" : "Your Mac")
+            }
+            MatchSection(model: model, id: id)
+            PanelDivider()
             VStack(alignment: .leading, spacing: 2) {
                 Text("Brightness").font(.system(size: 13, weight: .semibold))
                 Text(methodText).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -448,7 +509,11 @@ struct ExternalPage: View {
             PanelDivider()
             ProfileList(model: model, id: id)
         }
-        .onAppear { model.loadDetails(for: id) }
+        .onAppear {
+            guard !model.isDemo else { return }
+            model.loadDetails(for: id)
+            if let b = model.builtIn, model.screenDetails[b.id] == nil { model.loadDetails(for: b.id) }
+        }
     }
 
     private var methodText: String {
@@ -468,7 +533,7 @@ struct ProfileList: View {
         let current = model.currentProfile[id]
         let hasCustom = model.customProfile[id] != nil
         SectionTitle(text: "Color Profile")
-        BoundedList(rows: model.profiles.count + 1, maxHeight: 240) {
+        BoundedList(rows: model.profiles.count + 1, maxHeight: 240, scrolls: !model.isDemo) {
             CheckRow(title: "Display default", subtitle: hasCustom ? nil : current, checked: !hasCustom) {
                 model.chooseProfile(nil, for: id)
             }
@@ -543,8 +608,7 @@ struct OptionsPage: View {
             HStack {
                 Text("Open at Login").font(.system(size: 13))
                 Spacer()
-                Toggle("", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
-                    .toggleStyle(.switch).labelsHidden().controlSize(.small)
+                PanelSwitch(isOn: model.launchAtLogin) { model.setLaunchAtLogin($0) }
             }
             .padding(.horizontal, 16).padding(.vertical, 6)
             PanelDivider()
@@ -554,10 +618,10 @@ struct OptionsPage: View {
                      : "Not allowed — needed for Keyboard & Mouse", checked: model.accessibilityTrusted) {
                 KeyboardMouseLink.openAccessibilitySettings()
             }
-            CheckRow(title: "Lid-closed helper", subtitle: ClamshellKeeper.shared.helperInstalled
+            CheckRow(title: "Lid-closed helper", subtitle: model.clamshellHelperInstalled
                      ? "Installed — lets Prism run only “pmset -a disablesleep 0/1”. Click to remove."
-                     : "Not installed", checked: ClamshellKeeper.shared.helperInstalled) {
-                if ClamshellKeeper.shared.helperInstalled { model.removeClamshellHelper() }
+                     : "Not installed", checked: model.clamshellHelperInstalled) {
+                if model.clamshellHelperInstalled { model.removeClamshellHelper() }
             }
             PanelDivider()
             HoverRow(action: { NSApp.terminate(nil) }) {

@@ -31,13 +31,49 @@ enum DevTools {
         }
         for d in model.externals {
             print("External \(d.name): brightness \(String(format: "%.2f", model.externalBrightness[d.id] ?? -1)) via \(model.externalMethod[d.id].map { "\($0)" } ?? "?")")
+            let id = Identity.monitor(d.id, fallbackName: d.name)
+            print("    identified: \([id.maker, id.model].compactMap { $0 }.joined(separator: " ")) — \(id.summary)")
+            print("    gamut: \(id.coverageText ?? "not reported")  white: \(id.gamut.map { ScreenCard.kelvinText($0.whiteKelvin) } ?? "?")  made: \(id.made ?? "?")  HDR: \(id.hdr ?? "no")")
         }
+        let mac = Identity.mac()
+        print("Mac: \(mac.name) · \(mac.chip ?? "?")")
         print("Dark Mode: \(model.darkMode)  Night Shift: \(model.nightShift) (supported \(model.nightShiftSupported), warmth \(String(format: "%.2f", model.nightShiftWarmth)))  True Tone: \(model.trueTone) (available \(model.trueToneAvailable))")
         print("iPads: " + (model.iPads.isEmpty ? "none" : model.iPads.map { "\($0.name) [\($0.model)]\($0.connected ? " connected" : "")" }.joined(separator: ", ")))
         print("Accessibility trusted: \(KeyboardMouseLink.isTrusted)")
         let power = ClamshellKeeper.power()
         print("Clamshell: enabled=\(ClamshellKeeper.shared.enabled) helper=\(ClamshellKeeper.shared.helperInstalled) SleepDisabled=\(ClamshellKeeper.sleepDisabled) lidClosed=\(ClamshellKeeper.lidClosed) onAC=\(power.onAC) battery=\(power.percent.map(String.init) ?? "?")% status=\(ClamshellKeeper.shared.status)")
         print("Installed display profiles: \(ColorProfiles.installedDisplayProfiles().count)")
+    }
+
+    /// Applies a warm white to each external display through the per-channel gamma path, checks the
+    /// table, then restores ColorSync's own table. Saved Prism settings are not touched.
+    static func warmthTest() {
+        let model = Model()
+        model.refreshDisplays()
+        spin(1)
+        for d in model.externals {
+            let details = Identity.monitor(d.id, fallbackName: d.name)
+            let native = details.gamut?.whiteKelvin ?? 6500
+            let g = WhiteBalance.gains(kelvin: 4500, native: native, gamut: details.gamut)
+            let same = WhiteBalance.gains(kelvin: native, native: native, gamut: details.gamut)
+            print(String(format: "\(d.name): native %.0f K → 4,500 K gains r %.3f g %.3f b %.3f (native → native: %.2f %.2f %.2f)",
+                         native, g.r, g.g, g.b, same.r, same.g, same.b))
+            var r = [CGGammaValue](repeating: 0, count: 1024), gg = r, b = r
+            var n: UInt32 = 0
+            CGGetDisplayTransferByTable(d.id, 1024, &r, &gg, &b, &n)
+            let before = (r[Int(n) - 1], gg[Int(n) - 1], b[Int(n) - 1])
+            let dimmer = GammaDimmer()
+            dimmer.setGains(d.id, g); spin(0.3)
+            CGGetDisplayTransferByTable(d.id, 1024, &r, &gg, &b, &n)
+            let warm = (r[Int(n) - 1], gg[Int(n) - 1], b[Int(n) - 1])
+            spin(1.5)
+            CGDisplayRestoreColorSyncSettings(); spin(0.3)
+            CGGetDisplayTransferByTable(d.id, 1024, &r, &gg, &b, &n)
+            let after = (r[Int(n) - 1], gg[Int(n) - 1], b[Int(n) - 1])
+            let ok = warm.0 > warm.1 && warm.1 > warm.2 && warm.2 < before.2 * 0.95 && abs(after.2 - before.2) < 0.02
+            print(String(format: "%@  white level r/g/b %.2f %.2f %.2f → %.2f %.2f %.2f → restored %.2f %.2f %.2f",
+                         ok ? "PASS" : "FAIL", before.0, before.1, before.2, warm.0, warm.1, warm.2, after.0, after.1, after.2))
+        }
     }
 
     /// Changes each setting, checks it took, and restores the original value.
@@ -183,8 +219,8 @@ enum DevTools {
         print("Wrote \(path) (\(Int(image.size.width))×\(Int(image.size.height)) pt)")
     }
 
-    static func axDump(to path: String?) {
-        let text = KeyboardMouseLink.shared.dump()
+    static func axDump(to path: String?, module: String?) {
+        let text = module.map { KeyboardMouseLink.shared.dump(module: $0) } ?? KeyboardMouseLink.shared.dump()
         if let path { try? text.write(toFile: path, atomically: true, encoding: .utf8) }
         print(text)
     }
@@ -208,20 +244,77 @@ enum DevTools {
         }
     }
 
-    private static func drawIcon(size s: CGFloat) {
-        let inset = s * 0.1
-        let rect = NSRect(x: inset, y: inset, width: s - 2 * inset, height: s - 2 * inset)
-        let tile = NSBezierPath(roundedRect: rect, xRadius: rect.width * 0.225, yRadius: rect.width * 0.225)
-        NSGradient(colors: [NSColor(red: 0.16, green: 0.42, blue: 0.98, alpha: 1),
-                            NSColor(red: 0.47, green: 0.25, blue: 0.93, alpha: 1)])?.draw(in: tile, angle: -60)
-        NSGradient(colors: [NSColor.white.withAlphaComponent(0.28), NSColor.white.withAlphaComponent(0)])?
-            .draw(in: NSBezierPath(roundedRect: NSRect(x: rect.minX, y: rect.midY, width: rect.width, height: rect.height / 2),
-                                   xRadius: rect.width * 0.225, yRadius: rect.width * 0.225), angle: -90)
-        let config = NSImage.SymbolConfiguration(pointSize: s * 0.42, weight: .semibold)
-            .applying(.init(paletteColors: [.white]))
-        if let sun = NSImage(systemSymbolName: "sun.max.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-            let sz = sun.size
-            sun.draw(in: NSRect(x: (s - sz.width) / 2, y: (s - sz.height) / 2, width: sz.width, height: sz.height))
+    /// The app icon as an image (used by the iconset and the README art).
+    static func iconImage(size: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+            drawIcon(size: size)
+            return true
         }
+    }
+
+    /// A sun whose rays are the colours of the spectrum — light split by a prism — on a deep glass tile.
+    static func drawIcon(size s: CGFloat) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let inset = s * 0.1
+        let tileRect = CGRect(x: inset, y: inset, width: s - 2 * inset, height: s - 2 * inset)
+        let radius = tileRect.width * 0.225
+        let tile = CGPath(roundedRect: tileRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let space = CGColorSpaceCreateDeviceRGB()
+        func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor { CGColor(red: r, green: g, blue: b, alpha: a) }
+
+        // Soft drop shadow under the tile.
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.03, color: color(0, 0, 0, 0.35))
+        ctx.addPath(tile); ctx.setFillColor(color(0.05, 0.06, 0.14)); ctx.fillPath()
+        ctx.restoreGState()
+
+        // Tile: deep indigo to near-black.
+        ctx.saveGState()
+        ctx.addPath(tile); ctx.clip()
+        let bg = CGGradient(colorsSpace: space, colors: [color(0.20, 0.17, 0.45), color(0.06, 0.07, 0.17)] as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(bg, start: CGPoint(x: tileRect.minX, y: tileRect.maxY), end: CGPoint(x: tileRect.maxX, y: tileRect.minY), options: [])
+
+        let center = CGPoint(x: s / 2, y: s / 2)
+        // A wide spectral halo behind the sun.
+        let halo = CGGradient(colorsSpace: space, colors: [color(1, 1, 1, 0.30), color(0.6, 0.5, 1, 0.10), color(0.3, 0.3, 0.9, 0)] as CFArray, locations: [0, 0.45, 1])!
+        ctx.drawRadialGradient(halo, startCenter: center, startRadius: 0, endCenter: center, endRadius: s * 0.42, options: [])
+
+        // Twelve rays, each a step around the colour wheel.
+        let rays = 12
+        for i in 0..<rays {
+            let angle = CGFloat(i) / CGFloat(rays) * 2 * .pi + .pi / 2
+            let hue = CGFloat(i) / CGFloat(rays)
+            let c = NSColor(hue: hue, saturation: 0.78, brightness: 1, alpha: 1).cgColor
+            let inner = s * 0.215, outer = s * 0.335
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: s * 0.025, color: c.copy(alpha: 0.9))
+            ctx.setStrokeColor(c)
+            ctx.setLineWidth(s * 0.052)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: center.x + cos(angle) * inner, y: center.y + sin(angle) * inner))
+            ctx.addLine(to: CGPoint(x: center.x + cos(angle) * outer, y: center.y + sin(angle) * outer))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // The sun's core: bright white, slightly warm at the edge, with a glow.
+        let coreR = s * 0.15
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: s * 0.06, color: color(1, 1, 1, 0.8))
+        ctx.addEllipse(in: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2))
+        ctx.setFillColor(color(1, 1, 1)); ctx.fillPath()
+        ctx.restoreGState()
+        let core = CGGradient(colorsSpace: space, colors: [color(1, 1, 1), color(1, 0.97, 0.92)] as CFArray, locations: [0.55, 1])!
+        ctx.saveGState()
+        ctx.addEllipse(in: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)); ctx.clip()
+        ctx.drawRadialGradient(core, startCenter: center, startRadius: 0, endCenter: center, endRadius: coreR, options: [])
+        ctx.restoreGState()
+
+        // Glass: a gentle highlight across the top half and a hairline rim.
+        let gloss = CGGradient(colorsSpace: space, colors: [color(1, 1, 1, 0.16), color(1, 1, 1, 0)] as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(gloss, start: CGPoint(x: 0, y: tileRect.maxY), end: CGPoint(x: 0, y: tileRect.midY), options: [])
+        ctx.restoreGState()
+        ctx.addPath(tile)
+        ctx.setStrokeColor(color(1, 1, 1, 0.14)); ctx.setLineWidth(max(1, s * 0.004)); ctx.strokePath()
     }
 }

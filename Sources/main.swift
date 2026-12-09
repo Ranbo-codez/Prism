@@ -14,6 +14,9 @@ if arguments.contains("--selftest") {
 if arguments.contains("--selftest-write") {
     DevTools.writeTest(); exit(0)
 }
+if arguments.contains("--selftest-warmth") {
+    MainActor.assumeIsolated { DevTools.warmthTest() }; exit(0)
+}
 if arguments.contains("--selftest-sidecar") {
     DevTools.sidecarTest(); exit(0)
 }
@@ -23,7 +26,12 @@ if let path = argument(after: "--snapshot") {
     exit(0)
 }
 if arguments.contains("--ax-dump") {
-    DevTools.axDump(to: argument(after: "--ax-dump")); exit(0)
+    let file = argument(after: "--ax-dump")
+    DevTools.axDump(to: file, module: file.flatMap { argument(after: $0) }); exit(0)
+}
+if let dir = argument(after: "--marketing") {
+    MainActor.assumeIsolated { Marketing.render(to: dir) }
+    exit(0)
 }
 if let dir = argument(after: "--icon") {
     DevTools.writeIconset(to: dir); exit(0)

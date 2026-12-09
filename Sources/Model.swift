@@ -29,25 +29,37 @@ final class Model: ObservableObject {
     @Published var customProfile: [CGDirectDisplayID: URL] = [:]
     @Published var iPads: [IPadInfo] = []
     @Published var selectedIPadID: String? = UserDefaults.standard.string(forKey: "ipad.selected") {
-        didSet { UserDefaults.standard.set(selectedIPadID, forKey: "ipad.selected") }
+        didSet { if !isDemo { UserDefaults.standard.set(selectedIPadID, forKey: "ipad.selected") } }
     }
     @Published var mirrorSourceID: CGDirectDisplayID = CGDirectDisplayID(UserDefaults.standard.integer(forKey: "ipad.mirrorSource")) {
-        didSet { UserDefaults.standard.set(Int(mirrorSourceID), forKey: "ipad.mirrorSource") }
+        didSet { if !isDemo { UserDefaults.standard.set(Int(mirrorSourceID), forKey: "ipad.mirrorSource") } }
     }
     @Published var iPadBusy = false
     @Published var iPadMessage: String?
     @Published var linkState: LinkState = .unknown
     @Published var linkMessage: String?
+    @Published var keyboardMouseAvailable = false
     @Published var accessibilityTrusted = false
     @Published var clamshellEnabled = false
     @Published var clamshellStatus: ClamshellKeeper.Status = .off
     @Published var clamshellMessage: String?
     @Published var launchAtLogin = false
     @Published var busyPreset: Int?
+    @Published var clamshellHelperInstalled = false
+    @Published var screenDetails: [CGDirectDisplayID: ScreenDetails] = [:]
+    @Published var macName = "Mac"
+    @Published var macChip: String?
+    /// White point set for an external display, in kelvin (absent = the display's own white).
+    @Published var warmth: [CGDirectDisplayID: Double] = [:]
+    @Published var nativeWarmth: [CGDirectDisplayID: Double] = [:]
+    @Published var following: Set<CGDirectDisplayID> = []
+    /// Set for README/marketing renders: the model then holds made-up data and never touches the system.
+    var isDemo = false
 
     var onSizeChange: ((CGSize) -> Void)?
     private var lastBrightnessWrite = Date.distantPast
     private var lastWarmthWrite = Date.distantPast
+    private var macLoaded = false
 
     var builtIn: DisplayInfo? { displays.first { $0.isBuiltIn } }
     var externals: [DisplayInfo] { displays.filter { $0.isPhysicalExternal } }
@@ -68,6 +80,7 @@ final class Model: ObservableObject {
     // MARK: Refresh
 
     func refreshDisplays() {
+        guard !isDemo else { return }
         DisplayCatalog.shared.reload()
         displays = DisplayCatalog.shared.onlineDisplays()
         ExternalBrightness.shared.sync(with: displays)
@@ -78,6 +91,7 @@ final class Model: ObservableObject {
     }
 
     func refresh() {
+        guard !isDemo else { return }
         if let b = builtIn {
             if Date().timeIntervalSince(lastBrightnessWrite) > 1.2, let v = BuiltInBrightness.get(b.id) {
                 setIfChanged(\.builtInBrightness, v)
@@ -89,6 +103,9 @@ final class Model: ObservableObject {
         if eb != externalBrightness && Date().timeIntervalSince(lastBrightnessWrite) > 1.2 { externalBrightness = eb }
         let em = Dictionary(uniqueKeysWithValues: externals.map { ($0.id, ExternalBrightness.shared.method($0.id)) })
         if em != externalMethod { externalMethod = em }
+        if Date().timeIntervalSince(lastWarmthWrite) > 1.2 { setIfChanged(\.warmth, ExternalBrightness.shared.warmth) }
+        setIfChanged(\.nativeWarmth, Dictionary(uniqueKeysWithValues: externals.map { ($0.id, ExternalBrightness.shared.native($0.id)) }))
+        setIfChanged(\.following, Set(ExternalBrightness.shared.followRatio.keys))
 
         setIfChanged(\.darkMode, DarkMode.isOn)
         setIfChanged(\.nightShiftSupported, NightShift.shared.isSupported)
@@ -97,12 +114,23 @@ final class Model: ObservableObject {
         setIfChanged(\.trueToneAvailable, TrueTone.shared.isAvailable)
         setIfChanged(\.trueTone, TrueTone.shared.isOn)
 
+        let uc = UniversalControlStatus.shared
+        uc.read()
+        if linkState != .working {
+            if uc.connected { setIfChanged(\.linkState, .linked) }
+            else if uc.verified { setIfChanged(\.linkState, .unlinked) }
+            // Not verified yet: keep what Control Center reported after Prism's last press.
+        }
+        setIfChanged(\.keyboardMouseAvailable, uc.available || uc.connected)
+        if uc.connected, linkMessage != nil { linkMessage = nil }
+
         let pads = Sidecar.shared.devices()
         if pads != iPads { iPads = pads }
         setIfChanged(\.accessibilityTrusted, KeyboardMouseLink.isTrusted)
 
         setIfChanged(\.clamshellEnabled, ClamshellKeeper.shared.enabled)
         setIfChanged(\.clamshellStatus, ClamshellKeeper.shared.status)
+        setIfChanged(\.clamshellHelperInstalled, ClamshellKeeper.shared.helperInstalled)
         setIfChanged(\.launchAtLogin, SMAppService.mainApp.status == .enabled)
     }
 
@@ -112,6 +140,13 @@ final class Model: ObservableObject {
 
     /// Loads the slower lists (presets, colour profiles) when a detail page opens.
     func loadDetails(for id: CGDirectDisplayID) {
+        if let d = displays.first(where: { $0.id == id }) {
+            screenDetails[id] = d.isBuiltIn ? Identity.builtIn(id, name: d.name) : Identity.monitor(id, fallbackName: d.name)
+        }
+        if macLoaded == false {
+            let mac = Identity.mac()
+            macName = mac.name; macChip = mac.chip; macLoaded = true
+        }
         presets = DisplayCatalog.shared.presets(for: id)
         if profiles.isEmpty { profiles = ColorProfiles.installedDisplayProfiles() }
         currentProfile[id] = ColorProfiles.currentProfileName(for: id)
@@ -130,6 +165,22 @@ final class Model: ObservableObject {
         externalBrightness[id] = v
         lastBrightnessWrite = Date()
         ExternalBrightness.shared.set(id, v)
+        ExternalBrightness.shared.rebaseFollow(id)
+    }
+
+    // MARK: Match to the Mac
+
+    func setDisplayWarmth(_ id: CGDirectDisplayID, _ kelvin: Double?) {
+        lastWarmthWrite = Date()
+        if let kelvin { warmth[id] = kelvin } else { warmth[id] = nil }
+        guard !isDemo else { return }
+        ExternalBrightness.shared.setWarmth(id, kelvin)
+    }
+
+    func setFollow(_ id: CGDirectDisplayID, _ on: Bool) {
+        if on { following.insert(id) } else { following.remove(id) }
+        guard !isDemo else { return }
+        ExternalBrightness.shared.setFollow(id, on)
     }
 
     // MARK: Toggles
@@ -236,6 +287,8 @@ final class Model: ObservableObject {
             case .unlinked: self.linkState = .unlinked
             case .failed(let why): self.linkState = .unknown; self.linkMessage = why
             }
+            // The system's own signal is the source of truth; re-read it once the link settles.
+            for delay in [0.5, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self.refresh() } }
         }
     }
 
