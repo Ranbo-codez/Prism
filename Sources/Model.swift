@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 enum Page: Equatable {
-    case main, builtIn, external(CGDirectDisplayID), iPad, options
+    case main, builtIn, external(CGDirectDisplayID), iPad, options, advanced
 }
 
 enum IPadMode: Equatable { case off, extended, mirrored, connecting }
@@ -50,15 +50,29 @@ final class Model: ObservableObject {
     @Published var macName = "Mac"
     @Published var macChip: String?
     /// White point set for an external display, in kelvin (absent = the display's own white).
-    @Published var warmth: [CGDirectDisplayID: Double] = [:]
+    @Published var pictures: [CGDirectDisplayID: PictureSettings] = [:]
+    @Published var settings = PrismSettings.current
+    @Published var batteryPercent: Int?
+    @Published var onBattery = false
+    @Published var shortcutAvailable = true
+    @Published var systemSleepMinutes = 0
+    var onSettingsChange: ((PrismSettings, PrismSettings) -> Void)?
+    @Published var canSaturate: Set<CGDirectDisplayID> = []
     @Published var nativeWarmth: [CGDirectDisplayID: Double] = [:]
     @Published var following: Set<CGDirectDisplayID> = []
+    /// Lays pages out without a scroll view, for ImageRenderer (README art and snapshots).
+    var staticLayout = false
+    /// The home page's height: every page uses it, so the panel keeps one size and longer pages scroll.
+    @Published var homeHeight: CGFloat = 0
+    /// How tall the panel may be on the screen it opens on; taller pages scroll.
+    @Published var maxPanelHeight: CGFloat = 10_000
     /// Set for README/marketing renders: the model then holds made-up data and never touches the system.
     var isDemo = false
 
     var onSizeChange: ((CGSize) -> Void)?
     private var lastBrightnessWrite = Date.distantPast
     private var lastWarmthWrite = Date.distantPast
+    private var lastPictureWrite = Date.distantPast
     private var macLoaded = false
 
     var builtIn: DisplayInfo? { displays.first { $0.isBuiltIn } }
@@ -103,7 +117,13 @@ final class Model: ObservableObject {
         if eb != externalBrightness && Date().timeIntervalSince(lastBrightnessWrite) > 1.2 { externalBrightness = eb }
         let em = Dictionary(uniqueKeysWithValues: externals.map { ($0.id, ExternalBrightness.shared.method($0.id)) })
         if em != externalMethod { externalMethod = em }
-        if Date().timeIntervalSince(lastWarmthWrite) > 1.2 { setIfChanged(\.warmth, ExternalBrightness.shared.warmth) }
+        if Date().timeIntervalSince(lastPictureWrite) > 1.2 { setIfChanged(\.pictures, ExternalBrightness.shared.pictures) }
+        let power = ClamshellKeeper.power()
+        setIfChanged(\.onBattery, !power.onAC)
+        setIfChanged(\.batteryPercent, power.percent)
+        setIfChanged(\.shortcutAvailable, HotKey.shared.available)
+        if page == .advanced { setIfChanged(\.systemSleepMinutes, ClamshellKeeper.shared.systemSleepMinutes()) }
+        setIfChanged(\.canSaturate, Set(externals.map(\.id).filter { ExternalBrightness.shared.canAdjustSaturation($0) }))
         setIfChanged(\.nativeWarmth, Dictionary(uniqueKeysWithValues: externals.map { ($0.id, ExternalBrightness.shared.native($0.id)) }))
         setIfChanged(\.following, Set(ExternalBrightness.shared.followRatio.keys))
 
@@ -170,11 +190,33 @@ final class Model: ObservableObject {
 
     // MARK: Match to the Mac
 
-    func setDisplayWarmth(_ id: CGDirectDisplayID, _ kelvin: Double?) {
-        lastWarmthWrite = Date()
-        if let kelvin { warmth[id] = kelvin } else { warmth[id] = nil }
+    func picture(_ id: CGDirectDisplayID) -> PictureSettings { pictures[id] ?? .neutral }
+
+    /// Changes Prism's own settings (Options › Advanced) and applies them.
+    func updateSettings(_ change: (inout PrismSettings) -> Void) {
+        var s = settings
+        change(&s)
+        guard s != settings else { return }
+        let old = settings
+        settings = s
         guard !isDemo else { return }
-        ExternalBrightness.shared.setWarmth(id, kelvin)
+        PrismSettings.current = s
+        s.save()
+        onSettingsChange?(old, s)
+    }
+
+    func setPicture(_ id: CGDirectDisplayID, _ p: PictureSettings) {
+        lastPictureWrite = Date()
+        pictures[id] = p.isNeutral ? nil : p
+        guard !isDemo else { return }
+        ExternalBrightness.shared.setPicture(id, p)
+    }
+
+    /// Changes one value of a display's picture settings.
+    func adjust(_ id: CGDirectDisplayID, _ change: (inout PictureSettings) -> Void) {
+        var p = picture(id)
+        change(&p)
+        setPicture(id, p)
     }
 
     func setFollow(_ id: CGDirectDisplayID, _ on: Bool) {
@@ -205,6 +247,8 @@ final class Model: ObservableObject {
     }
 
     func chooseProfile(_ url: URL?, for id: CGDirectDisplayID) {
+        ExternalBrightness.shared.userChoseProfile(id)
+        if var p = pictures[id] { p.saturation = 1; pictures[id] = p.isNeutral ? nil : p }
         ColorProfiles.setProfile(url, for: id)
         // ColorSync applies the change asynchronously; re-read shortly after.
         for delay in [0.3, 1.0] {

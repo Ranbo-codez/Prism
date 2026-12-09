@@ -11,12 +11,14 @@ import IOKit.pwr_mgt
 /// and only holds sleep off while it is actually needed:
 ///   • only while an external display is connected (unplug it and the hold is dropped; if the lid
 ///     is closed at that moment the Mac is put to sleep, so it can't stay awake in a bag),
-///   • never at 10% battery or below,
-///   • and it still sleeps after the normal idle time, like macOS would.
+///   • never at or below the battery limit (10% unless changed in Options › Advanced),
+///   • and it still sleeps after the normal idle time, like macOS would (or the time chosen in Advanced).
 final class ClamshellKeeper {
     static let shared = ClamshellKeeper()
     static let sudoersPath = "/etc/sudoers.d/prism-clamshell"
-    static let lowBatteryPercent = 10
+    /// Set from Prism's settings, a few seconds after the slider stops moving (see AppDelegate).
+    var batteryLimit = PrismSettings.current.batteryLimit
+    var idleSleep = PrismSettings.current.idleSleep
 
     enum Status: Equatable { case off, needsSetup, waitingForDisplay, lowBattery, active, heldByOther, sleeping, refused }
 
@@ -90,11 +92,23 @@ final class ClamshellKeeper {
         }
     }
 
+    /// On battery at or below the limit. An unknown charge counts as full, as before.
+    static func isLow(onAC: Bool, percent: Int?, limit: Int) -> Bool { !onAC && (percent ?? 100) <= limit }
+
+    /// Whether Prism should be holding sleep off right now.
+    static func shouldHold(enabled: Bool, helper: Bool, external: Bool, onAC: Bool, percent: Int?, limit: Int, idlePending: Bool) -> Bool {
+        enabled && helper && external && !isLow(onAC: onAC, percent: percent, limit: limit) && !idlePending
+    }
+
+    /// Minutes without input before Prism sleeps the Mac: the chosen value, or macOS's own (-1). 0 = never.
+    static func idleMinutes(choice: Int, system: Int) -> Int { choice < 0 ? system : choice }
+
     func evaluate() {
         let external = Self.externalDisplayConnected()
         let (onAC, percent) = Self.power()
-        let low = !onAC && (percent ?? 100) <= Self.lowBatteryPercent
-        let want = enabled && helperInstalled && external && !low && !idleSleepPending
+        let low = Self.isLow(onAC: onAC, percent: percent, limit: batteryLimit)
+        let want = Self.shouldHold(enabled: enabled, helper: helperInstalled, external: external, onAC: onAC,
+                                   percent: percent, limit: batteryLimit, idlePending: idleSleepPending)
         let held = Self.sleepDisabled
 
         if want && !held {
@@ -129,8 +143,8 @@ final class ClamshellKeeper {
     private func tick() {
         evaluate()
         guard weEngaged, !idleSleepPending else { return }
-        let minutes = sleepTimerMinutes()
-        guard minutes > 0 else { return }
+        let minutes = Self.idleMinutes(choice: idleSleep, system: idleSleep < 0 ? systemSleepMinutes() : 0)
+        guard minutes > 0 else { return }   // 0 = never (the battery limit still applies)
         let anyInput = CGEventType(rawValue: ~0)!
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
         guard idle >= Double(minutes * 60) else { return }
@@ -151,7 +165,7 @@ final class ClamshellKeeper {
     }
 
     /// The system sleep timer for the current power source, from `pmset -g`.
-    private func sleepTimerMinutes() -> Int {
+    func systemSleepMinutes() -> Int {
         if let c = cachedSleepMinutes, Date().timeIntervalSince(c.at) < 300 { return c.value }
         let out = Self.run("/usr/bin/pmset", ["-g"]).output
         var minutes = 0

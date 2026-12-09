@@ -6,10 +6,6 @@ import SwiftUI
 /// Command Line Tools don't ship the SwiftUI macro plugin.
 final class HoverState: ObservableObject { @Published var on = false }
 
-private struct SizeKey: PreferenceKey {
-    static var defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
-}
 
 /// Thin track, blue fill, white capsule knob — like the macOS 26 Control Center slider.
 struct PanelSlider: View {
@@ -73,6 +69,7 @@ struct HeaderRow: View {
     let title: String
     var subtitle: String?
     var chevron = true
+    var trailing: String? = nil
     var action: () -> Void
 
     var body: some View {
@@ -85,6 +82,9 @@ struct HeaderRow: View {
                     }
                 }
                 Spacer(minLength: 8)
+                if let trailing {
+                    Text(trailing).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
+                }
                 if chevron {
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 }
@@ -272,10 +272,13 @@ struct BoundedList<Content: View>: View {
 
 // MARK: - Root
 
+final class HeightBox: ObservableObject { @Published var natural: CGFloat = 0 }
+
 struct RootView: View {
     @ObservedObject var model: Model
+    @StateObject private var box = HeightBox()
 
-    var body: some View {
+    private var page: some View {
         Group {
             switch model.page {
             case .main: MainPage(model: model)
@@ -283,13 +286,47 @@ struct RootView: View {
             case .external(let id): ExternalPage(model: model, id: id)
             case .iPad: IPadPage(model: model)
             case .options: OptionsPage(model: model)
+            case .advanced: AdvancedPage(model: model)
             }
         }
         .padding(.vertical, 10)
         .frame(width: 320, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(GeometryReader { Color.clear.preference(key: SizeKey.self, value: $0.size) })
-        .onPreferenceChange(SizeKey.self) { model.onSizeChange?($0) }
+    }
+
+    /// The panel's one height: the home page's, or the current page's until home has been measured.
+    private var panelHeight: CGFloat? {
+        let base = model.homeHeight > 0 ? model.homeHeight : box.natural
+        guard base > 0 else { return nil }
+        return min(max(base, 320), model.maxPanelHeight)
+    }
+
+    var body: some View {
+        // Sizes come from onGeometryChange: with this toolchain onPreferenceChange only ever reports 0×0,
+        // which left the panel stuck at its first size and cut off long pages.
+        Group {
+            if model.staticLayout {
+                page   // ImageRenderer (README art, snapshots) can't draw a ScrollView
+            } else {
+                // Always a scroll view, as tall as the home page (never taller than the screen): every page keeps
+                // that size and scrolls, and a page that grows (say, opening the colour levels) doesn't change layout.
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: 0).id("top")
+                            page.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                                if abs(box.natural - h) > 0.5 { box.natural = h }
+                                if model.page == .main, abs(model.homeHeight - h) > 0.5 { model.homeHeight = h }
+                            }
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(width: 320, height: panelHeight)
+                    .onChange(of: model.page) { proxy.scrollTo("top", anchor: .top) }
+                }
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.onSizeChange?($0) }
     }
 }
 
@@ -301,17 +338,18 @@ struct MainPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let b = model.builtIn {
-                HeaderRow(title: b.name, subtitle: model.activePreset?.name) { model.page = .builtIn }
+                HeaderRow(title: b.name, subtitle: model.activePreset?.name, trailing: percent(model.builtInBrightness)) { model.page = .builtIn }
                 PanelSlider(value: model.builtInBrightness) { model.setBuiltInBrightness($0) }
                     .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 10)
             }
             ForEach(model.externals) { d in
-                HeaderRow(title: d.name, subtitle: externalSubtitle(d)) { model.page = .external(d.id) }
+                HeaderRow(title: d.name, subtitle: externalSubtitle(d), trailing: percent(model.externalBrightness[d.id] ?? 1)) { model.page = .external(d.id) }
                 PanelSlider(value: model.externalBrightness[d.id] ?? 1) { model.setExternalBrightness(d.id, $0) }
                     .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 10)
                     .disabled(model.externalMethod[d.id] == .probing)
             }
 
+            if model.settings.showAppearance {
             HStack(spacing: 0) {
                 RoundToggle(title: "Dark Mode", symbol: "circle.righthalf.filled", isOn: model.darkMode, style: .white) {
                     model.toggleDarkMode()
@@ -329,12 +367,17 @@ struct MainPage: View {
                             leading: "thermometer.snowflake", trailing: "thermometer.sun.fill")
                     .padding(.horizontal, 16).padding(.top, 10)
             }
+            }
 
             PanelDivider().padding(.top, 6)
-            IPadSection(model: model)
-            PanelDivider()
-            ClamshellSection(model: model)
-            PanelDivider()
+            if model.settings.showIPad {
+                IPadSection(model: model)
+                PanelDivider()
+            }
+            if model.settings.showLidClosed {
+                ClamshellSection(model: model)
+                PanelDivider()
+            }
 
             HStack(spacing: 0) {
                 HoverRow(action: { model.openDisplaySettings() }) {
@@ -349,6 +392,10 @@ struct MainPage: View {
                 .padding(.trailing, 12)
             }
         }
+    }
+
+    private func percent(_ v: Double) -> String? {
+        model.settings.showPercentages ? "\(Int((v * 100).rounded()))%" : nil
     }
 
     private func externalSubtitle(_ d: DisplayInfo) -> String? {
@@ -451,7 +498,7 @@ struct ClamshellSection: View {
         case .off: return "Keeps running with the lid closed while an external display is connected"
         case .needsSetup: return "Needs your admin password once to set up"
         case .waitingForDisplay: return "On — waiting for an external display"
-        case .lowBattery: return "Paused — battery at \(ClamshellKeeper.lowBatteryPercent)% or less"
+        case .lowBattery: return "Paused — battery at \(ClamshellKeeper.shared.batteryLimit)% or less"
         case .active: return "On — you can close the lid"
         case .heldByOther: return "Sleep is already disabled by pmset"
         case .sleeping: return "Going to sleep (idle)…"
@@ -495,11 +542,13 @@ struct ExternalPage: View {
         let name = model.displays.first { $0.id == id }?.name ?? "Display"
         VStack(alignment: .leading, spacing: 0) {
             DetailHeader(title: name) { model.page = .main }
-            if let details = model.screenDetails[id] {
+            if model.settings.showMonitorDetails, let details = model.screenDetails[id] {
                 ScreenCard(details: details, reference: model.builtIn.flatMap { model.screenDetails[$0.id]?.gamut } ?? .displayP3,
                            referenceName: model.builtIn == nil ? "Display P3" : "Your Mac")
             }
             MatchSection(model: model, id: id)
+            PanelDivider()
+            PictureSection(model: model, id: id)
             PanelDivider()
             VStack(alignment: .leading, spacing: 2) {
                 Text("Brightness").font(.system(size: 13, weight: .semibold))
@@ -519,6 +568,8 @@ struct ExternalPage: View {
     private var methodText: String {
         switch model.externalMethod[id] {
         case .ddc: return "Hardware (DDC/CI) — Prism sets the monitor's own backlight."
+        case .software where model.settings.softwareOnly:
+            return "Software dimming — chosen in Options › Advanced. Prism darkens the picture; the monitor keeps its own backlight setting."
         case .software: return "Software dimming — this monitor (or its cable/dock) doesn't accept DDC brightness commands, so Prism darkens the picture instead. It resets if Prism quits."
         default: return "Checking whether the monitor accepts DDC commands…"
         }
@@ -531,10 +582,13 @@ struct ProfileList: View {
 
     var body: some View {
         let current = model.currentProfile[id]
-        let hasCustom = model.customProfile[id] != nil
+        let saturating = SaturationProfiles.shared.isOurs(model.customProfile[id])
+        let hasCustom = model.customProfile[id] != nil && !saturating
         SectionTitle(text: "Color Profile")
         BoundedList(rows: model.profiles.count + 1, maxHeight: 240, scrolls: !model.isDemo) {
-            CheckRow(title: "Display default", subtitle: hasCustom ? nil : current, checked: !hasCustom) {
+            CheckRow(title: "Display default",
+                     subtitle: saturating ? "With Prism's saturation adjustment" : (hasCustom ? nil : current),
+                     checked: !hasCustom) {
                 model.chooseProfile(nil, for: id)
             }
             ForEach(model.profiles) { p in
@@ -611,6 +665,9 @@ struct OptionsPage: View {
                 PanelSwitch(isOn: model.launchAtLogin) { model.setLaunchAtLogin($0) }
             }
             .padding(.horizontal, 16).padding(.vertical, 6)
+            HeaderRow(title: "Advanced Settings", subtitle: "Battery limit, menu bar, shortcut, panel and more") {
+                model.page = .advanced
+            }
             PanelDivider()
             SectionTitle(text: "Permissions")
             CheckRow(title: "Accessibility", subtitle: model.accessibilityTrusted

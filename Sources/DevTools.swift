@@ -1,3 +1,4 @@
+import ColorSync
 import AppKit
 import SwiftUI
 
@@ -47,6 +48,236 @@ enum DevTools {
 
     /// Applies a warm white to each external display through the per-channel gamma path, checks the
     /// table, then restores ColorSync's own table. Saved Prism settings are not touched.
+    /// Drives the running Prism through Accessibility: opens the panel, goes to the first monitor's page and
+    /// scrolls it, the way a person would. Needs Prism's Accessibility permission (run the installed copy).
+    static func scrollTest() {
+        func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        }
+        func children(_ e: AXUIElement) -> [AXUIElement] { attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        func role(_ e: AXUIElement) -> String { attr(e, kAXRoleAttribute) as? String ?? "" }
+        func text(_ e: AXUIElement) -> String {
+            [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { attr(e, $0) as? String }.joined(separator: " ")
+        }
+        func frame(_ e: AXUIElement) -> CGRect {
+            var p = CGPoint.zero, s = CGSize.zero
+            if let v = attr(e, kAXPositionAttribute) { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
+            if let v = attr(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &s) }
+            return CGRect(origin: p, size: s)
+        }
+        func all(_ e: AXUIElement, depth: Int = 0) -> [AXUIElement] {
+            depth > 40 ? [] : [e] + children(e).flatMap { all($0, depth: depth + 1) }
+        }
+        func toggle() {
+            DistributedNotificationCenter.default().postNotificationName(.init("com.ranbirdhall.prism.toggle"), object: nil, deliverImmediately: true)
+        }
+        guard AXIsProcessTrusted() else { print("FAIL  this copy of Prism isn't allowed to use Accessibility"); return }
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ranbirdhall.prism")
+            .first(where: { $0.processIdentifier != getpid() }) else { print("FAIL  Prism isn't running"); return }
+        // The name from NSScreen, without starting Prism's own display handling in this test process.
+        func displayID(_ s: NSScreen) -> CGDirectDisplayID { (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0 }
+        guard let monitor = NSScreen.screens.first(where: { CGDisplayIsBuiltin(displayID($0)) == 0 }).map({ (name: $0.localizedName, id: displayID($0)) })
+        else { print("SKIP  no external monitor"); return }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 2)
+        var windows = attr(ax, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        if windows.isEmpty { toggle(); spin(1); windows = attr(ax, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
+        guard let panel = windows.first else { print("FAIL  panel didn't open"); return }
+        defer { if !CommandLine.arguments.contains("--keep-open") { toggle() } }
+        guard let row = all(panel).first(where: { role($0) == kAXButtonRole as String && all($0).contains { text($0).contains(monitor.name) } })
+        else { print("FAIL  no row for the monitor"); return }
+        let home = frame(panel)
+        AXUIElementPerformAction(row, kAXPressAction as CFString)
+        spin(1.0)
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame(panel).midX, y: NSScreen.screens[0].frame.maxY - frame(panel).midY)) } ?? NSScreen.screens[0]
+        let visibleTop = NSScreen.screens[0].frame.maxY - screen.visibleFrame.maxY
+        let visibleBottom = NSScreen.screens[0].frame.maxY - screen.visibleFrame.minY
+        let f = frame(panel)
+        print(String(format: "      panel %.0f pt tall, top %.0f → bottom %.0f; screen's usable area ends at %.0f", f.height, f.minY, f.maxY, visibleBottom))
+        var failures = 0
+        func check(_ ok: Bool, _ t: String) { print((ok ? "PASS  " : "FAIL  ") + t); if !ok { failures += 1 } }
+        check(f.maxY <= visibleBottom + 1 && f.minY >= visibleTop - 30, "monitor page fits on the screen")
+        check(abs(f.height - home.height) < 1 && abs(f.minY - home.minY) < 1,
+              String(format: "monitor page is the same size as the home menu (%.0f pt → %.0f pt)", home.height, f.height))
+        guard let area = all(panel).first(where: { role($0) == kAXScrollAreaRole as String }) else {
+            check(false, "monitor page has a scroll area"); return
+        }
+        check(true, "monitor page has a scroll area")
+        // The colour-profile list is the last thing on the page: is it on screen, before and after scrolling?
+        func lastSectionBottom() -> CGFloat {
+            all(area).filter { role($0) == kAXScrollAreaRole as String }.dropFirst().map { frame($0).maxY }.max()
+                ?? all(area).filter { role($0) == kAXStaticTextRole as String }.map { frame($0).maxY }.max() ?? 0
+        }
+        let before = lastSectionBottom()
+        check(before > frame(area).maxY + 1, String(format: "page is taller than the panel (ends %.0f pt below it)", before - frame(area).maxY))
+        guard let bar = children(area).first(where: { role($0) == kAXScrollBarRole as String }) else {
+            check(false, "panel has a scroll bar"); print("\(failures) FAILED"); return
+        }
+        AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: 1.0))
+        spin(0.6)
+        let after = lastSectionBottom()
+        check(after <= frame(area).maxY + 1, String(format: "scrolling to the end brings the colour profiles fully into view (%.0f → %.0f, panel ends %.0f)", before, after, frame(area).maxY))
+        AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: 0.0))
+        print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
+    }
+
+    /// Renders every menu bar icon, plain and with the lid-hold dot, to check the drawing.
+    static func menuBarTest(dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let cell = NSSize(width: 44, height: 24)
+        let sheet = NSImage(size: NSSize(width: cell.width * CGFloat(PrismSettings.icons.count) + 80, height: cell.height * 2), flipped: true) { _ in
+            for (row, marked) in [false, true].enumerated() {
+                for (i, icon) in PrismSettings.icons.enumerated() {
+                    let img = MenuBarIcon.image(symbol: icon.symbol, marked: marked)
+                    let tinted = NSImage(size: img.size, flipped: false) { r in
+                        img.draw(in: r); NSColor.white.set(); r.fill(using: .sourceAtop); return true
+                    }
+                    tinted.draw(in: NSRect(x: CGFloat(i) * cell.width + (cell.width - img.size.width) / 2,
+                                           y: CGFloat(row) * cell.height + (cell.height - img.size.height) / 2,
+                                           width: img.size.width, height: img.size.height))
+                }
+                let label = NSAttributedString(string: "62%", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular), .foregroundColor: NSColor.white])
+                label.draw(at: NSPoint(x: cell.width * CGFloat(PrismSettings.icons.count) + 8, y: CGFloat(row) * cell.height + 3))
+            }
+            return true
+        }
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(sheet.size.width * 3), pixelsHigh: Int(sheet.size.height * 3),
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = sheet.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(white: 0.12, alpha: 1).setFill(); NSRect(origin: .zero, size: sheet.size).fill()
+        sheet.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/menubar-icons.png"))
+        print("Wrote \(dir)/menubar-icons.png")
+    }
+
+    /// Settings stored by other versions decode safely. Doesn't read or write Prism's real preferences.
+    static func settingsTest() {
+        var failures = 0
+        func check(_ ok: Bool, _ text: String) { print((ok ? "PASS  " : "FAIL  ") + text); if !ok { failures += 1 } }
+        func decode(_ json: String) -> PrismSettings? { try? JSONDecoder().decode(PrismSettings.self, from: Data(json.utf8)) }
+        check(decode("{}") == .defaults, "empty settings → all defaults")
+        let partial = decode(#"{"batteryLimit":30,"futureSetting":true}"#)
+        check(partial?.batteryLimit == 30 && partial?.idleSleep == -1 && partial?.showIPad == true,
+              "one saved value + an unknown key from a newer version → that value, rest default")
+        let wild = decode(#"{"batteryLimit":95,"dimFloor":0,"icon":"not.a.symbol","shortcut":"hyperKey","idleSleep":-7}"#)
+        check(wild?.batteryLimit == 80 && wild?.dimFloor == 0.02 && wild?.icon == "sun.max" && wild?.shortcut == .off && wild?.idleSleep == -1,
+              "out-of-range values → clamped to what the controls allow")
+        let wrongType = decode(#"{"batteryLimit":"lots","showIPad":false}"#)
+        check(wrongType?.batteryLimit == 10 && wrongType?.showIPad == false, "a value of the wrong type → that one default, others kept")
+        var all = PrismSettings()
+        all.batteryLimit = 25; all.idleSleep = 15; all.softwareOnly = true; all.icon = "rainbow"; all.shortcut = .ctrlOptCmdP
+        let round = try? JSONDecoder().decode(PrismSettings.self, from: JSONEncoder().encode(all))
+        check(round == all, "every setting survives save → load")
+        // Lid-closed rules with each battery limit (pure logic: nothing touches the real sleep setting).
+        typealias Case = (limit: Int, onAC: Bool, percent: Int?, hold: Bool, why: String)
+        let cases: [Case] = [
+            (10, false, 62, true, "limit 10%, battery 62% → keeps holding"),
+            (30, false, 31, true, "limit 30%, battery 31% → keeps holding"),
+            (30, false, 30, false, "limit 30%, battery 30% → lets the Mac sleep"),
+            (50, false, 42, false, "limit 50%, battery 42% → lets the Mac sleep"),
+            (80, true, 12, true, "limit 80%, on the charger at 12% → the limit only applies on battery"),
+            (20, false, nil, true, "limit 20%, charge unknown → treated as full"),
+        ]
+        for c in cases {
+            let hold = ClamshellKeeper.shouldHold(enabled: true, helper: true, external: true, onAC: c.onAC,
+                                                  percent: c.percent, limit: c.limit, idlePending: false)
+            check(hold == c.hold, c.why)
+        }
+        check(!ClamshellKeeper.shouldHold(enabled: true, helper: true, external: false, onAC: false, percent: 90, limit: 5, idlePending: false),
+              "no external display → never holds, whatever the limit")
+        check(ClamshellKeeper.idleMinutes(choice: -1, system: 10) == 10 && ClamshellKeeper.idleMinutes(choice: 0, system: 10) == 0
+              && ClamshellKeeper.idleMinutes(choice: 30, system: 10) == 30, "sleep after no activity: macOS's timer, never, or the chosen minutes")
+        let missing = PrismSettings.icons.filter { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) == nil }
+        check(missing.isEmpty, "all \(PrismSettings.icons.count) menu bar icons exist on this macOS\(missing.isEmpty ? "" : ": missing \(missing.map(\.symbol))")")
+        for shortcut in Shortcut.allCases where shortcut != .off {
+            HotKey.shared.register(shortcut)
+            print("      \(shortcut.label): \(HotKey.shared.available ? "free" : "taken by another app")")
+        }
+        HotKey.shared.register(.off)
+        print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
+    }
+
+    /// Checks the picture adjustments on every external display, then puts the display back as it was.
+    static func pictureTest() {
+        let model = Model()
+        model.refreshDisplays()
+        spin(1)
+        var failures = 0
+        func check(_ ok: Bool, _ text: String) { print((ok ? "PASS  " : "FAIL  ") + text); if !ok { failures += 1 } }
+        for d in model.externals {
+            let details = Identity.monitor(d.id, fallbackName: d.name)
+            print("— \(d.name)")
+            guard let gamut = details.gamut else { print("SKIP  no primaries in EDID, saturation unavailable"); continue }
+
+            // 1. The generated profiles are valid ICC and change how vivid colour-managed red is.
+            func spread(_ s: Double) -> (Double, Bool) {
+                guard let data = ICCProfile.make(description: "Prism test", gamut: ICCProfile.adjusted(gamut, saturation: s), gamma: details.gamma ?? 2.2),
+                      let profile = ColorSyncProfileCreate(data as CFData, nil)?.takeRetainedValue(),
+                      let space = NSColorSpace(iccProfileData: data),
+                      let red = NSColor(srgbRed: 0.8, green: 0.1, blue: 0.1, alpha: 1).usingColorSpace(space)
+                else { return (-1, false) }
+                var errors: Unmanaged<CFError>?
+                let valid = ColorSyncProfileVerify(profile, &errors, nil)
+                let c = (0..<3).map { Double(red.cgColor.components?[$0] ?? 0) }
+                return (c.max()! - c.min()!, valid)
+            }
+            let (calm, v1) = spread(0.8), (plain, v2) = spread(1), (vivid, v3) = spread(1.2)
+            check(v1 && v2 && v3, "profiles pass ColorSync's own verification")
+            check(calm < plain && plain < vivid,
+                  String(format: "red 80%% in each profile: spread %.3f (80%%) < %.3f (100%%) < %.3f (120%%)", calm, plain, vivid))
+
+            // 2. Setting a saturation profile on the display, then restoring the one it had.
+            let before = ColorProfiles.customProfileURL(for: d.id)
+            let beforeName = ColorProfiles.currentProfileName(for: d.id)
+            let sat = SaturationProfiles.shared
+            sat.set(d.id, key: "selftest", saturation: 0.85, gamut: gamut, gamma: details.gamma, name: d.name)
+            spin(1.2)
+            let during = ColorProfiles.customProfileURL(for: d.id)
+            check(sat.isOurs(during), "display now uses \(during?.lastPathComponent ?? "nothing")")
+            sat.restore(d.id, key: "selftest")
+            spin(1.2)
+            let after = ColorProfiles.customProfileURL(for: d.id)
+            check(after == before && ColorProfiles.currentProfileName(for: d.id) == beforeName,
+                  "restored to \(beforeName ?? "?")\(before == nil ? " (display default)" : "")")
+            let strays = (try? FileManager.default.contentsOfDirectory(atPath: SaturationProfiles.folder.path))?
+                .filter { $0.hasPrefix(SaturationProfiles.prefix) } ?? []
+            check(strays.isEmpty, "no Prism profiles left behind (\(strays.count))")
+
+            // 3. Contrast, midtones and levels land in the gamma table exactly as computed.
+            CGDisplayRestoreColorSyncSettings(); spin(0.4)
+            func table() -> ([CGGammaValue], [CGGammaValue], [CGGammaValue]) {
+                var r = [CGGammaValue](repeating: 0, count: 1024), g = r, b = r
+                var n: UInt32 = 0
+                CGGetDisplayTransferByTable(d.id, 1024, &r, &g, &b, &n)
+                return (Array(r.prefix(Int(n))), Array(g.prefix(Int(n))), Array(b.prefix(Int(n))))
+            }
+            let o = table()
+            let tone = GammaDimmer.Tone(r: 0.8, g: 1, b: 1, contrast: 1.2, midtones: 1.25)
+            let dimmer = GammaDimmer()
+            dimmer.setTone(d.id, tone); spin(0.4)
+            let t = table()
+            var worst = 0.0
+            for i in 0..<min(o.0.count, t.0.count) {
+                for (src, dst, gain) in [(o.0, t.0, tone.r), (o.1, t.1, tone.g), (o.2, t.2, tone.b)] {
+                    var x = pow(max(Double(src[i]), 0), 1 / tone.midtones)
+                    x = min(max((x - 0.5) * tone.contrast + 0.5, 0), 1) * pow(gain, 1 / 2.2)
+                    worst = max(worst, abs(x - Double(dst[i])))
+                }
+            }
+            check(worst < 0.01, String(format: "gamma table matches the curve (worst error %.4f over %d steps)", worst, t.0.count))
+            let mid = t.0.count / 2
+            print(String(format: "      mid-grey r/g/b %.3f %.3f %.3f → %.3f %.3f %.3f", o.0[mid], o.1[mid], o.2[mid], t.0[mid], t.1[mid], t.2[mid]))
+            CGDisplayRestoreColorSyncSettings(); spin(0.4)
+            let back = table()
+            check(zip(back.0, o.0).allSatisfy { abs($0 - $1) < 0.002 }, "gamma table back to the original")
+        }
+        print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
+    }
+
     static func warmthTest() {
         let model = Model()
         model.refreshDisplays()
@@ -63,7 +294,7 @@ enum DevTools {
             CGGetDisplayTransferByTable(d.id, 1024, &r, &gg, &b, &n)
             let before = (r[Int(n) - 1], gg[Int(n) - 1], b[Int(n) - 1])
             let dimmer = GammaDimmer()
-            dimmer.setGains(d.id, g); spin(0.3)
+            dimmer.setTone(d.id, GammaDimmer.Tone(r: g.r, g: g.g, b: g.b)); spin(0.3)
             CGGetDisplayTransferByTable(d.id, 1024, &r, &gg, &b, &n)
             let warm = (r[Int(n) - 1], gg[Int(n) - 1], b[Int(n) - 1])
             spin(1.5)
@@ -196,6 +427,7 @@ enum DevTools {
     @MainActor
     static func snapshot(to path: String, page: String) {
         let model = Model()
+        model.staticLayout = true
         model.refreshDisplays()
         spin(2.5)
         model.refresh()
@@ -204,6 +436,7 @@ enum DevTools {
         case "external": if let e = model.externals.first { model.page = .external(e.id); model.loadDetails(for: e.id) }
         case "iPad": model.page = .iPad
         case "options": model.page = .options
+        case "advanced": model.page = .advanced
         default: model.page = .main
         }
         let view = RootView(model: model)

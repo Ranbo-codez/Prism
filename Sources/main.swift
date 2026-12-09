@@ -14,6 +14,22 @@ if arguments.contains("--selftest") {
 if arguments.contains("--selftest-write") {
     DevTools.writeTest(); exit(0)
 }
+if let dir = argument(after: "--selftest-menubar") {
+    MainActor.assumeIsolated { DevTools.menuBarTest(dir: dir) }; exit(0)
+}
+if arguments.contains("--post-toggle") {
+    DistributedNotificationCenter.default().postNotificationName(.init("com.ranbirdhall.prism.toggle"), object: nil, deliverImmediately: true)
+    exit(0)
+}
+if arguments.contains("--selftest-scroll") {
+    MainActor.assumeIsolated { DevTools.scrollTest() }; exit(0)
+}
+if arguments.contains("--selftest-settings") {
+    MainActor.assumeIsolated { DevTools.settingsTest() }; exit(0)
+}
+if arguments.contains("--selftest-picture") {
+    MainActor.assumeIsolated { DevTools.pictureTest() }; exit(0)
+}
 if arguments.contains("--selftest-warmth") {
     MainActor.assumeIsolated { DevTools.warmthTest() }; exit(0)
 }

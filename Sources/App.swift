@@ -21,9 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "sun.max", accessibilityDescription: "Prism display controls")
-            image?.isTemplate = true
-            button.image = image
+            button.image = MenuBarIcon.image(symbol: PrismSettings.current.icon, marked: false)
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -31,12 +29,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildPanel()
 
         model.onSizeChange = { [weak self] size in self?.fit(size) }
+        model.onSettingsChange = { [weak self] old, new in self?.settingsChanged(old, new) }
+        HotKey.shared.action = { [weak self] in
+            guard let self else { return }
+            self.panel.isVisible ? self.closePanel() : self.showPanel(atPointer: self.model.settings.openOnClickedScreen)
+        }
+        HotKey.shared.register(PrismSettings.current.shortcut)
+        ExternalBrightness.shared.setDimFloor(PrismSettings.current.dimFloor)
         ExternalBrightness.shared.onChange = { [weak self] in self?.model.refresh() }
-        ClamshellKeeper.shared.onChange = { [weak self] in self?.model.refresh() }
+        ClamshellKeeper.shared.onChange = { [weak self] in self?.model.refresh(); self?.applyMenuBar() }
         UniversalControlStatus.shared.onChange = { [weak self] in self?.model.refresh() }
+        // A new colour profile reloads the display's gamma table: put dimming and tone back on top of it.
+        SaturationProfiles.shared.onApplied = { [weak self] id in
+            for delay in [0.3, 1.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    ExternalBrightness.shared.rebaseSoftwareDimming()
+                    if self?.model.page == .external(id) { self?.model.loadDetails(for: id) }
+                }
+            }
+        }
         UniversalControlStatus.shared.start()
         model.refreshDisplays()
         ClamshellKeeper.shared.start()
+        applyMenuBar()
 
         CGDisplayRegisterReconfigurationCallback({ _, flags, info in
             guard !flags.contains(.beginConfigurationFlag), let info else { return }
@@ -59,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ClamshellKeeper.shared.releaseForQuit()
+        ExternalBrightness.shared.restoreProfilesForQuit()
         CGDisplayRestoreColorSyncSettings()
     }
 
@@ -73,6 +89,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // MARK: Panel
+
+    static let cornerRadius: CGFloat = 22
+
+    /// A borderless window's shadow is drawn from its shape when it was last computed: redo it after the
+    /// panel changes size, or the old outline shows as pointy corners against dark backgrounds.
+    private func refreshShadow() {
+        // Once on the next pass and once after SwiftUI and the glass have drawn at the new size.
+        for delay in [0.0, 0.12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let panel = self?.panel, panel.isVisible else { return }
+                panel.display()
+                panel.invalidateShadow()
+            }
+        }
+    }
 
     private func buildPanel() {
         panel = PanelWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
@@ -90,20 +121,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hosting = NSHostingView(rootView: RootView(model: model))
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
+        // Clip everything (scroll view, scroll bar) to the panel's rounded shape, so no square corner pokes out.
+        hosting.wantsLayer = true
+        hosting.layer?.cornerRadius = Self.cornerRadius
+        hosting.layer?.cornerCurve = .continuous
+        hosting.layer?.masksToBounds = true
 
         let container: NSView
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
-            glass.cornerRadius = 22
+            glass.cornerRadius = Self.cornerRadius
             glass.contentView = hosting
-            container = glass
+            // The glass is rounded, but on its own the window behind it is still a square: its shadow and the
+            // backdrop showed as dark square corners on dark backgrounds. A rounded, clipping container makes
+            // the window itself the panel's shape, so the shadow macOS draws from it is rounded too.
+            let clip = NSView()
+            clip.wantsLayer = true
+            clip.layer?.backgroundColor = NSColor.clear.cgColor
+            clip.layer?.cornerRadius = Self.cornerRadius
+            clip.layer?.cornerCurve = .continuous
+            clip.layer?.masksToBounds = true
+            glass.frame = clip.bounds
+            glass.autoresizingMask = [.width, .height]
+            clip.addSubview(glass)
+            container = clip
         } else {
             let fx = NSVisualEffectView()
             fx.material = .popover
             fx.blendingMode = .behindWindow
             fx.state = .active
             fx.wantsLayer = true
-            fx.layer?.cornerRadius = 16
+            fx.layer?.cornerRadius = Self.cornerRadius
+            fx.layer?.cornerCurve = .continuous
             fx.layer?.masksToBounds = true
             hosting.frame = fx.bounds
             fx.addSubview(hosting)
@@ -125,7 +174,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem.menu = nil
             return
         }
-        panel.isVisible ? closePanel() : showPanel(atPointer: true)
+        panel.isVisible ? closePanel() : showPanel(atPointer: model.settings.openOnClickedScreen)
+    }
+
+    // MARK: Settings
+
+    private var pendingClamshell: DispatchWorkItem?
+    private var levelTimer: Timer?
+
+    private func settingsChanged(_ old: PrismSettings, _ new: PrismSettings) {
+        if old.shortcut != new.shortcut {
+            HotKey.shared.register(new.shortcut)
+            model.shortcutAvailable = HotKey.shared.available
+        }
+        if old.dimFloor != new.dimFloor { ExternalBrightness.shared.setDimFloor(new.dimFloor) }
+        if old.softwareOnly != new.softwareOnly {
+            ExternalBrightness.shared.reprobe()
+            model.refreshDisplays()
+        }
+        if old.batteryLimit != new.batteryLimit || old.idleSleep != new.idleSleep {
+            // Wait until the slider settles: dragging past today's charge mustn't sleep the Mac mid-drag.
+            pendingClamshell?.cancel()
+            let work = DispatchWorkItem {
+                ClamshellKeeper.shared.batteryLimit = PrismSettings.current.batteryLimit
+                ClamshellKeeper.shared.idleSleep = PrismSettings.current.idleSleep
+                ClamshellKeeper.shared.evaluate()
+            }
+            pendingClamshell = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        }
+        applyMenuBar()
+    }
+
+    /// The menu bar icon: the chosen symbol, a dot while the lid hold is on, and optionally the brightness.
+    func applyMenuBar() {
+        guard let button = statusItem?.button else { return }
+        let s = model.settings
+        let marked = s.markLidHold && ClamshellKeeper.shared.status == .active
+        button.image = MenuBarIcon.image(symbol: s.icon, marked: marked)
+        if s.showLevelInMenuBar, let level = menuBarLevel() {
+            statusItem.length = NSStatusItem.variableLength
+            button.imagePosition = .imageLeading
+            button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            button.title = " \(Int((level * 100).rounded()))%"
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+            statusItem.length = marked ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        }
+        if s.showLevelInMenuBar, levelTimer == nil {
+            levelTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.applyMenuBar() }
+        } else if !s.showLevelInMenuBar, let t = levelTimer {
+            t.invalidate(); levelTimer = nil
+        }
+    }
+
+    private func menuBarLevel() -> Double? {
+        if let b = model.builtIn, let v = BuiltInBrightness.get(b.id) { return v }
+        if let e = model.externals.first { return ExternalBrightness.shared.value(e.id) }
+        return nil
     }
 
     @objc private func openOptions() { showPanel(); model.page = .options }
@@ -142,6 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         place(fitting.height > 100 ? fitting : contentSize)
         panel.orderFrontRegardless()
         panel.makeKey()
+        refreshShadow()
         statusItem.button?.highlight(true)
 
         refreshTimer?.invalidate()
@@ -177,11 +285,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item = NSRect(x: mouse.x - item.width / 2, y: clicked.visibleFrame.maxY, width: item.width, height: 0)
         }
         let visible = screen.visibleFrame
-        let width = max(size.width, 320), height = max(size.height, 60)
+        let top = min(item.minY - 6, visible.maxY)
+        let available = max(top - visible.minY - 8, 200)
+        if abs(model.maxPanelHeight - available) > 0.5 { model.maxPanelHeight = available }
+        let width = max(size.width, 320), height = min(max(size.height, 60), available)
         var x = item.minX - 10
         x = min(max(x, visible.minX + 8), visible.maxX - width - 8)
-        let top = min(item.minY - 6, visible.maxY)
         panel.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: true)
+        refreshShadow()
     }
 
     private func fit(_ size: CGSize) {
@@ -189,8 +300,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         contentSize = size
         if panel.isVisible {
             let f = panel.frame
-            guard abs(f.height - size.height) > 0.5 else { return }
-            panel.setFrame(NSRect(x: f.minX, y: f.maxY - size.height, width: f.width, height: size.height), display: true)
+            let height = min(size.height, model.maxPanelHeight)
+            guard abs(f.height - height) > 0.5 else { return }
+            panel.setFrame(NSRect(x: f.minX, y: f.maxY - height, width: f.width, height: height), display: true)
+            refreshShadow()
         }
     }
 }
+

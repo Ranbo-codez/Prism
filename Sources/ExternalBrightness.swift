@@ -92,12 +92,19 @@ final class GammaDimmer {
     private struct Table { var r: [CGGammaValue]; var g: [CGGammaValue]; var b: [CGGammaValue] }
     private var originals: [CGDirectDisplayID: Table] = [:]
     private(set) var factors: [CGDirectDisplayID: Double] = [:]
-    /// Per-channel white-balance gains in linear light (1 = unchanged).
-    private(set) var gains: [CGDirectDisplayID: (r: Double, g: Double, b: Double)] = [:]
+    /// A tone curve on top of the dimming: channel gains (linear light), contrast and midtone gamma.
+    struct Tone: Equatable {
+        var r = 1.0, g = 1.0, b = 1.0
+        var contrast = 1.0
+        var midtones = 1.0
+        var isIdentity: Bool { r >= 1 && g >= 1 && b >= 1 && abs(contrast - 1) < 0.001 && abs(midtones - 1) < 0.001 }
+    }
+    private(set) var tones: [CGDirectDisplayID: Tone] = [:]
+    /// Lowest software-dimming level (Prism › Advanced).
+    var floor = 0.1
 
     private func isActive(_ id: CGDirectDisplayID) -> Bool {
-        let f = factors[id] ?? 1, g = gains[id] ?? (1, 1, 1)
-        return f < 1 || g.r < 1 || g.g < 1 || g.b < 1
+        (factors[id] ?? 1) < 1 || !(tones[id] ?? Tone()).isIdentity
     }
 
     private func readTable(_ id: CGDirectDisplayID) -> Table? {
@@ -112,10 +119,16 @@ final class GammaDimmer {
 
     private func expected(_ id: CGDirectDisplayID) -> Table? {
         guard let o = originals[id] else { return nil }
-        let f = factors[id] ?? 1, g = gains[id] ?? (1, 1, 1)
+        let f = factors[id] ?? 1, t = tones[id] ?? Tone()
         // The table holds gamma-encoded values: a linear-light gain k becomes k^(1/2.2) here.
-        let fr = CGGammaValue(f * pow(g.r, 1 / 2.2)), fg = CGGammaValue(f * pow(g.g, 1 / 2.2)), fb = CGGammaValue(f * pow(g.b, 1 / 2.2))
-        return Table(r: o.r.map { $0 * fr }, g: o.g.map { $0 * fg }, b: o.b.map { $0 * fb })
+        func curve(_ v: CGGammaValue, _ gain: Double) -> CGGammaValue {
+            var x = Double(v)
+            if t.midtones != 1 { x = pow(max(x, 0), 1 / t.midtones) }
+            if t.contrast != 1 { x = (x - 0.5) * t.contrast + 0.5 }
+            x = min(max(x, 0), 1) * f * pow(gain, 1 / 2.2)
+            return CGGammaValue(min(max(x, 0), 1))
+        }
+        return Table(r: o.r.map { curve($0, t.r) }, g: o.g.map { curve($0, t.g) }, b: o.b.map { curve($0, t.b) })
     }
 
     private func write(_ id: CGDirectDisplayID) {
@@ -125,20 +138,20 @@ final class GammaDimmer {
 
     func set(_ id: CGDirectDisplayID, factor: Double) {
         if originals[id] == nil { originals[id] = readTable(id) }
-        factors[id] = min(max(factor, 0.1), 1)
+        factors[id] = min(max(factor, floor), 1)
         write(id)
     }
 
-    func setGains(_ id: CGDirectDisplayID, _ g: (r: Double, g: Double, b: Double)) {
+    func setTone(_ id: CGDirectDisplayID, _ tone: Tone) {
         if originals[id] == nil { originals[id] = readTable(id) }
-        gains[id] = g
+        tones[id] = tone
         write(id)
     }
 
     /// After a display reconfiguration or a colour-profile change macOS reloads the tables;
     /// re-read the fresh ones and dim them again.
     func rebase() {
-        let active = Set(factors.keys).union(gains.keys).filter(isActive)
+        let active = Set(factors.keys).union(tones.keys).filter(isActive)
         guard !active.isEmpty else { originals.removeAll(); return }
         CGDisplayRestoreColorSyncSettings()
         originals.removeAll()
@@ -147,7 +160,7 @@ final class GammaDimmer {
 
     /// Something else (Night Shift, a profile change) may have replaced our table: put the dimming back.
     func verify() {
-        for id in Set(factors.keys).union(gains.keys) where isActive(id) {
+        for id in Set(factors.keys).union(tones.keys) where isActive(id) {
             guard let current = readTable(id), let want = expected(id) else { continue }
             let probe = current.r.count / 2
             if probe < want.r.count, abs(current.r[probe] - want.r[probe]) > 0.002 {
@@ -157,7 +170,7 @@ final class GammaDimmer {
         }
     }
 
-    func forget(_ id: CGDirectDisplayID) { originals[id] = nil; factors[id] = nil; gains[id] = nil }
+    func forget(_ id: CGDirectDisplayID) { originals[id] = nil; factors[id] = nil; tones[id] = nil }
 }
 
 /// Brightness for external displays: DDC when the monitor accepts it, otherwise software dimming.
@@ -175,9 +188,11 @@ final class ExternalBrightness {
     var onChange: (() -> Void)?
 
     /// Colour temperature per display (kelvin) and the display's own white, from its EDID.
-    private(set) var warmth: [CGDirectDisplayID: Double] = [:]
+    private(set) var pictures: [CGDirectDisplayID: PictureSettings] = [:]
     private(set) var nativeKelvin: [CGDirectDisplayID: Double] = [:]
     private var gamuts: [CGDirectDisplayID: Gamut] = [:]
+    private var gammas: [CGDirectDisplayID: Double] = [:]
+    private var names: [CGDirectDisplayID: String] = [:]
 
     /// "Follow built-in brightness": external level = built-in level × ratio.
     private(set) var followRatio: [CGDirectDisplayID: Double] = [:]
@@ -197,7 +212,7 @@ final class ExternalBrightness {
         builtInID = displays.first(where: \.isBuiltIn)?.id
         for id in methods.keys where !ids.contains(id) {
             methods[id] = nil; values[id] = nil; channels[id] = nil; gamma.forget(id)
-            warmth[id] = nil; followRatio[id] = nil
+            pictures[id] = nil; followRatio[id] = nil
         }
         for d in external where methods[d.id] == nil {
             methods[d.id] = .probing
@@ -206,9 +221,23 @@ final class ExternalBrightness {
             let id = d.id
             let details = Identity.monitor(id, fallbackName: d.name)
             gamuts[id] = details.gamut
+            gammas[id] = details.gamma
+            names[id] = [details.maker, details.model].compactMap { $0 }.joined(separator: " ")
             nativeKelvin[id] = (details.gamut?.whiteKelvin).map { min(max($0, 5000), 9300) } ?? 6500
-            if let k = UserDefaults.standard.object(forKey: "warmth." + self.id(id)) as? Double { applyWarmth(id, k) }
+            var picture = PictureSettings()
+            if let data = UserDefaults.standard.data(forKey: "picture." + self.id(id)),
+               let saved = try? JSONDecoder().decode(PictureSettings.self, from: data) {
+                picture = saved
+            } else if let k = UserDefaults.standard.object(forKey: "warmth." + self.id(id)) as? Double {
+                picture.kelvin = k   // from Prism 1.0
+            }
+            if !picture.isNeutral { pictures[id] = picture; applyPicture(id) }
             if let r = UserDefaults.standard.object(forKey: "follow." + self.id(id)) as? Double { followRatio[id] = r }
+            if PrismSettings.current.softwareOnly {
+                methods[id] = .software
+                if let stored, stored < 1 { gamma.set(id, factor: stored) }
+                continue
+            }
             let vendor = CGDisplayVendorNumber(id), model = CGDisplayModelNumber(id)
             queue.async { [weak self] in
                 let channel = DDCChannel.find(vendor: vendor, model: model)
@@ -263,27 +292,56 @@ final class ExternalBrightness {
         }
     }
 
-    // MARK: Warmth (white balance)
+    // MARK: Picture (warmth, tint, contrast, midtones, levels, saturation)
 
-    /// Sets the display's white to `kelvin`, using the display's own primaries. Its native white = no change.
-    func setWarmth(_ id: CGDirectDisplayID, _ kelvin: Double?) {
-        if let kelvin {
-            UserDefaults.standard.set(kelvin, forKey: "warmth." + self.id(id))
-            applyWarmth(id, kelvin)
+    func picture(_ id: CGDirectDisplayID) -> PictureSettings { pictures[id] ?? .neutral }
+
+    func setPicture(_ id: CGDirectDisplayID, _ p: PictureSettings) {
+        let key = "picture." + self.id(id)
+        if p.isNeutral {
+            UserDefaults.standard.removeObject(forKey: key)
+            pictures[id] = nil
         } else {
-            UserDefaults.standard.removeObject(forKey: "warmth." + self.id(id))
-            warmth[id] = nil
-            gamma.setGains(id, (1, 1, 1))
+            UserDefaults.standard.set(try? JSONEncoder().encode(p), forKey: key)
+            pictures[id] = p
         }
+        UserDefaults.standard.removeObject(forKey: "warmth." + self.id(id))
+        applyPicture(id)
     }
 
-    private func applyWarmth(_ id: CGDirectDisplayID, _ kelvin: Double) {
-        warmth[id] = kelvin
+    private func applyPicture(_ id: CGDirectDisplayID) {
+        let p = pictures[id] ?? .neutral
         let native = nativeKelvin[id] ?? 6500
-        gamma.setGains(id, WhiteBalance.gains(kelvin: kelvin, native: native, gamut: gamuts[id]))
+        var r = 1.0, g = 1.0, b = 1.0
+        if let k = p.kelvin {
+            let w = WhiteBalance.gains(kelvin: k, native: native, gamut: gamuts[id])
+            r = w.r; g = w.g; b = w.b
+        }
+        // Tint: towards magenta takes green away; towards green takes red and blue away.
+        if p.tint > 0 { g *= 1 - 0.3 * p.tint } else if p.tint < 0 { r *= 1 + 0.3 * p.tint; b *= 1 + 0.3 * p.tint }
+        r *= p.red; g *= p.green; b *= p.blue
+        let top = max(r, g, b, 0.001)
+        gamma.setTone(id, GammaDimmer.Tone(r: r / top, g: g / top, b: b / top, contrast: p.contrast, midtones: p.midtones))
+        SaturationProfiles.shared.set(id, key: self.id(id), saturation: p.saturation, gamut: gamuts[id],
+                                      gamma: gammas[id], name: names[id] ?? "Display")
     }
 
     func native(_ id: CGDirectDisplayID) -> Double { nativeKelvin[id] ?? 6500 }
+    func canAdjustSaturation(_ id: CGDirectDisplayID) -> Bool { gamuts[id] != nil }
+
+    /// The user picked a colour profile in the list: that replaces any saturation profile.
+    func userChoseProfile(_ id: CGDirectDisplayID) {
+        SaturationProfiles.shared.userChoseProfile(id, key: self.id(id))
+        guard var p = pictures[id], p.saturation != 1 else { return }
+        p.saturation = 1
+        pictures[id] = p.isNeutral ? nil : p
+        UserDefaults.standard.set(p.isNeutral ? nil : try? JSONEncoder().encode(p), forKey: "picture." + self.id(id))
+    }
+
+    /// On quit: put every display's own profile back (macOS resets the gamma tables by itself).
+    func restoreProfilesForQuit() {
+        for id in pictures.keys { SaturationProfiles.shared.restore(id, key: self.id(id)) }
+    }
 
     // MARK: Follow the built-in display
 
@@ -329,5 +387,22 @@ final class ExternalBrightness {
     func method(_ id: CGDirectDisplayID) -> Method { methods[id] ?? .probing }
     func value(_ id: CGDirectDisplayID) -> Double { values[id] ?? 1 }
     func rebaseSoftwareDimming() { gamma.rebase() }
+
+    /// How dark software dimming may go (Options › Advanced).
+    func setDimFloor(_ floor: Double) {
+        gamma.floor = floor
+        for (id, m) in methods where m == .software { gamma.set(id, factor: values[id] ?? 1) }
+    }
+
+    /// Forgets how each monitor is controlled, so the next sync picks again (after "Software only" changes).
+    func reprobe() {
+        for (id, m) in methods {
+            if m == .software { gamma.set(id, factor: 1) }
+            // The monitor keeps its own backlight level; start software dimming from full so it doesn't double up.
+            if m == .ddc, PrismSettings.current.softwareOnly { values[id] = 1; UserDefaults.standard.set(1.0, forKey: key(id)) }
+            channels[id] = nil; ddcMax[id] = nil
+        }
+        methods = [:]
+    }
     func verifySoftwareDimming() { gamma.verify() }
 }

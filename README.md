@@ -80,6 +80,22 @@ Then **Match to Your Mac**:
 
 > This is white balance by eye, not a calibration. For exact colour, use a hardware colorimeter.
 
+### 🎛️ Tune the picture
+
+<p align="center"><img src="docs/picture.png" width="880" alt="Prism's Picture section for a monitor: Saturation at 92%, Contrast at 106%, Midtones and Tint at normal, and open Red, Green and Blue Levels with Red at 90%"></p>
+
+Reds too hot, blacks too grey, everything a bit flat? Each monitor gets its own picture controls:
+
+- **Saturation**, from calmer to more vivid. Prism writes a small colour profile from the monitor's own
+  primaries and sets it on that display; your previous profile comes back when you return to 100%, pick
+  another profile or quit Prism.
+- **Contrast** and **Midtones** (brighter or darker mid-greys).
+- **Tint**, between green and magenta.
+- **Red, Green and Blue Levels**, to pull back one colour on its own.
+
+Everything except Saturation goes straight into the display's picture (its gamma table), so it works on any
+monitor and over any cable. **Reset** puts the picture back without touching Warmth.
+
 ### 📱 Your iPad, three ways
 
 <p align="center"><img src="docs/ipad.png" width="880" alt="Prism's iPad page with Extend and Mirror (Sidecar), a choice of which display to mirror, and Link keyboard and mouse (Universal Control)"></p>
@@ -98,11 +114,36 @@ macOS only keeps running with the lid closed while it's on the charger. Prism li
 while an external display is connected**:
 
 - Unplug the display with the lid closed and the Mac sleeps straight away, so it won't cook in your bag.
-- At **10% battery** or below, Prism lets the Mac sleep.
-- Leave it idle for your normal *sleep after* time and Prism puts it to sleep, just as macOS would.
+- At **10% battery** or below, Prism lets the Mac sleep. (Prefer to keep more in reserve? Pick anything
+  from 5% to 80% in Advanced Settings.)
+- Leave it idle for your normal *sleep after* time and Prism puts it to sleep, just as macOS would. Advanced
+  Settings can change that to 5, 15, 30 or 60 minutes, or never (the battery limit still applies).
 - Quit Prism and normal sleep comes straight back.
 
 Turn it on or off with one switch. [Exactly what it runs is shown below.](#exactly-what-runs-with-your-password)
+
+### ⚙️ Make it yours
+
+<p align="center"><img src="docs/advanced.png" width="880" alt="Prism's Advanced Settings: a battery limit slider at 30%, sleep after no activity set to 15 minutes, the menu bar icon marker switch, six menu bar icon choices, a Show brightness switch and keyboard shortcut choices"></p>
+
+**Options › Advanced Settings** has:
+
+| Setting | Choices |
+|---|---|
+| Battery limit for Lid Closed on Battery | 5% to 80% (default 10%) |
+| Sleep after no activity, lid closed | macOS's own timer, never, 5, 15, 30 or 60 minutes |
+| Mark the menu bar icon while the Mac is held awake | on or off |
+| External brightness | Automatic (the monitor's own backlight when it allows it) or software only |
+| Darkest software dimming | 2% to 40% |
+| Menu bar icon | six symbols |
+| Brightness next to the menu bar icon | on or off |
+| Keyboard shortcut to open Prism | off, ⌃⌥P, ⌃⌥⌘P or ⌃⌥D (no permission needed) |
+| What the panel shows | Dark Mode / Night Shift / True Tone, iPad, Lid Closed on Battery, monitor details, brightness percentages |
+| Where the panel opens | the screen you clicked, or the main display |
+
+Changing the battery limit while the lid is closed takes effect a few seconds after you let go of the
+slider, so dragging past today's charge doesn't send the Mac to sleep mid-drag. **Restore Default
+Settings** undoes the lot.
 
 ## Beyond Control Center
 
@@ -116,6 +157,9 @@ Turn it on or off with one switch. [Exactly what it runs is shown below.](#exact
 | Identify a monitor: model, gamut, white point, HDR | — | ✓ |
 | Monitor brightness that follows the built-in screen | — | ✓ |
 | Monitor white balance | — | ✓ |
+| Monitor saturation, contrast, midtones, tint and RGB levels | — | ✓ |
+| Battery limit and idle time for lid-closed use | — | ✓ |
+| Keyboard shortcut, menu bar icon and panel layout | — | ✓ |
 | Extend or mirror to iPad | ✓ | ✓ and choose which display to mirror |
 | Link keyboard and mouse to iPad | ✓ | ✓ |
 | Lid closed on battery | — | ✓ |
@@ -134,7 +178,7 @@ If you'd rather trust only code you've read, build it yourself instead. It takes
 
 ## Build it yourself, fully offline
 
-All of Prism is in this repository: about 3,800 lines of Swift in [`Sources/`](Sources) and one
+All of Prism is in this repository: about 5,000 lines of Swift in [`Sources/`](Sources) and one
 [`build.sh`](build.sh). There's no Xcode project, no package manager, no dependencies and no binary
 assets: even the app icon is drawn in code ([`DevTools.swift`](Sources/DevTools.swift)). The build
 downloads nothing. It runs only Apple's own `swiftc`, `iconutil`, `codesign` and `hdiutil`.
@@ -201,9 +245,9 @@ After that, these are the only commands Prism ever runs:
 
 | Command | When |
 |---|---|
-| `sudo -n /usr/bin/pmset -a disablesleep 1` | Lid Closed on Battery is on, an external display is connected and the battery is above 10% |
+| `sudo -n /usr/bin/pmset -a disablesleep 1` | Lid Closed on Battery is on, an external display is connected and the battery is above your limit (10% unless you change it) |
 | `sudo -n /usr/bin/pmset -a disablesleep 0` | Any of those stops being true, or you turn the switch off or quit Prism |
-| `/usr/bin/pmset sleepnow` | The display is unplugged with the lid closed, you click **Sleep Now**, or you've been idle for your *sleep after* time (needs no password) |
+| `/usr/bin/pmset sleepnow` | The display is unplugged or the battery reaches your limit with the lid closed, you click **Sleep Now**, or you've been idle for your *sleep after* time (needs no password) |
 
 If something else has already switched sleep off (say, you ran `pmset` yourself), Prism leaves it alone.
 
@@ -253,6 +297,10 @@ shows as unavailable instead of crashing. This is also why Prism can't be on the
 | Colour profiles | ColorSync (public API) | ✅ |
 | Monitor identification | The EDID macOS keeps in the I/O Registry, decoded by Prism; the Mac's name from its device tree | ✅ |
 | Warmth | Per-channel gamma gains computed from the monitor's EDID primaries (Planckian locus, Kang et al. 2002) | ✅ 4,500 K applied, measured and restored |
+| Contrast, midtones, tint, RGB levels | A tone curve written into the display's gamma table | ✅ the table read back matches the curve exactly at all 1,024 steps, then restored |
+| Saturation | An ICC v2 display profile (matrix + gamma) built from the EDID primaries, set through ColorSync | ✅ profiles pass ColorSync's own verification; set on the monitor and the previous profile restored, no files left behind |
+| Advanced settings | Stored as one value in Prism's preferences; unknown or out-of-range values fall back safely | ✅ decoding, ranges and the battery-limit rules tested; all three shortcuts register and all six icons draw on macOS 27 |
+| Panel size and scrolling | Every page keeps the home page's height and scrolls | ✅ checked live through Accessibility: same size on the monitor page, scrolls to the end |
 | Follow built-in brightness | Reads the built-in level and scales the monitor to match | ⚠️ not yet tested |
 | Extend / Mirror to iPad | SidecarCore, plus CoreGraphics mirroring (public API) | ✅ connect, extend, mirror, back to extend, disconnect |
 | Link keyboard and mouse | Control Center's switch, through Accessibility; state from Universal Control's own system notifications | ✅ linking. The new state display is awaiting a check |
@@ -267,6 +315,10 @@ same switch you would, and closes it again. You'll see Control Center flash open
 - `--selftest` prints everything Prism can see.
 - `--selftest-write` flips each setting, checks it took and puts it back.
 - `--selftest-warmth` applies a warm white to each monitor, measures it and restores it.
+- `--selftest-picture` checks the saturation profiles and the tone curve on each monitor, then restores it.
+- `--selftest-settings` checks the Advanced settings (no real settings are read or changed).
+- `--selftest-scroll` opens the panel, goes to a monitor's page and scrolls it (run it with `open`, so
+  Prism's own Accessibility permission applies).
 - `--selftest-sidecar` runs the full iPad sequence.
 
 ## Privacy
@@ -286,8 +338,10 @@ slider.
 **Will a macOS update break it?** Possibly, for the parts built on private frameworks or Control Center's
 layout. Those controls then show as unavailable; everything else keeps working.
 
-**Does software dimming or Warmth survive quitting?** No. macOS restores the screen's normal colours as
-soon as Prism quits, and Prism reapplies your settings when it opens again.
+**Does software dimming, Warmth or the picture controls survive quitting?** No. macOS restores the screen's
+normal colours as soon as Prism quits, Prism puts back the profile it replaced for Saturation, and it
+reapplies your settings when it opens again. (If Prism is force-quit while Saturation is changed, the
+monitor keeps Prism's profile until Prism opens again, or until you choose another profile.)
 
 ## Licence
 

@@ -145,6 +145,38 @@ struct ScreenCard: View {
     }
 }
 
+/// A labelled slider for a value in `range`, with a gentle detent at `neutral`.
+struct AdjustRow: View {
+    let title: String
+    let valueText: String
+    let value: Double
+    let range: ClosedRange<Double>
+    var neutral: Double? = nil
+    var tint: Color = .accentColor
+    var leading = "minus"
+    var trailing = "plus"
+    let onChange: (Double) -> Void
+
+    var body: some View {
+        let span = range.upperBound - range.lowerBound
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.system(size: 13))
+                Spacer()
+                Text(valueText).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            }
+            PanelSlider(value: (value - range.lowerBound) / span,
+                        onChange: { v in
+                            var x = range.lowerBound + v * span
+                            if let n = neutral, abs(x - n) < span * 0.025 { x = n }
+                            onChange(x)
+                        },
+                        tint: tint, leading: leading, trailing: trailing)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 4)
+    }
+}
+
 /// "Match to Your Mac": brightness that follows the built-in screen, and a white-balance slider.
 struct MatchSection: View {
     @ObservedObject var model: Model
@@ -154,44 +186,102 @@ struct MatchSection: View {
 
     var body: some View {
         let native = model.nativeWarmth[id] ?? 6500
-        let kelvin = model.warmth[id] ?? native
+        let picture = model.picture(id)
+        let kelvin = picture.kelvin ?? native
         VStack(alignment: .leading, spacing: 0) {
             SectionTitle(text: "Match to Your Mac")
             if model.builtIn != nil {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Follow built-in brightness").font(.system(size: 13))
-                    Text("Moves with your Mac's screen, keeping today's difference")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Follow built-in brightness").font(.system(size: 13))
+                        Text("Moves with your Mac's screen, keeping today's difference")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    PanelSwitch(isOn: model.following.contains(id)) { model.setFollow(id, $0) }
                 }
-                Spacer(minLength: 4)
-                PanelSwitch(isOn: model.following.contains(id)) { model.setFollow(id, $0) }
+                .padding(.horizontal, 16).padding(.vertical, 6)
             }
-            .padding(.horizontal, 16).padding(.vertical, 6)
+            AdjustRow(title: "Warmth",
+                      valueText: picture.kelvin == nil ? "Native · \(ScreenCard.kelvinText(native))" : ScreenCard.kelvinText(kelvin),
+                      value: coolest + warmest - kelvin, range: warmest...coolest, neutral: coolest + warmest - native,
+                      tint: .orange, leading: "thermometer.snowflake", trailing: "thermometer.sun.fill") { v in
+                let k = coolest + warmest - v
+                model.adjust(id) { $0.kelvin = abs(k - native) < 1 ? nil : k }
             }
-
-            HStack {
-                Text("Warmth").font(.system(size: 13))
-                Spacer()
-                Text(model.warmth[id] == nil ? "Native · \(ScreenCard.kelvinText(native))" : ScreenCard.kelvinText(kelvin))
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 16).padding(.top, 4)
-            PanelSlider(value: (coolest - kelvin) / (coolest - warmest),
-                        onChange: { v in
-                            var k = coolest - v * (coolest - warmest)
-                            if abs(k - native) < 60 { k = native }   // a gentle detent at the screen's own white
-                            model.setDisplayWarmth(id, abs(k - native) < 1 ? nil : k)
-                        },
-                        tint: .orange, leading: "thermometer.snowflake", trailing: "thermometer.sun.fill")
-                .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 4)
             Text("Line the whites up by eye. Prism shifts this monitor's white using its own red, green and blue.")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.bottom, 4)
-            if model.warmth[id] != nil {
-                CheckRow(title: "Reset to the monitor's own white", checked: false) { model.setDisplayWarmth(id, nil) }
+            if picture.kelvin != nil {
+                CheckRow(title: "Reset to the monitor's own white", checked: false) { model.adjust(id) { $0.kelvin = nil } }
             }
         }
+    }
+}
+
+/// Saturation, contrast, midtones, tint and channel levels for an external display.
+struct PictureSection: View {
+    @ObservedObject var model: Model
+    let id: CGDirectDisplayID
+    /// Shows the red, green and blue levels open (README art).
+    var levelsOpen = false
+    @StateObject private var levels = HoverState()
+
+    var body: some View {
+        let p = model.picture(id)
+        var withoutWarmth = p
+        withoutWarmth.kelvin = nil
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                SectionTitle(text: "Picture")
+                Spacer()
+                if !withoutWarmth.isNeutral {
+                    Button("Reset") { model.setPicture(id, PictureSettings(kelvin: p.kelvin)) }
+                        .buttonStyle(PillButtonStyle()).padding(.trailing, 14).padding(.top, 4)
+                }
+            }
+            if model.canSaturate.contains(id) {
+                AdjustRow(title: "Saturation", valueText: p.saturation == 1 ? "Natural" : "\(Int((p.saturation * 100).rounded()))%",
+                          value: p.saturation, range: 0.6...1.4, neutral: 1, tint: .pink,
+                          leading: "drop", trailing: "drop.fill") { v in model.adjust(id) { $0.saturation = v } }
+            }
+            AdjustRow(title: "Contrast", valueText: p.contrast == 1 ? "Normal" : "\(Int((p.contrast * 100).rounded()))%",
+                      value: p.contrast, range: 0.75...1.25, neutral: 1,
+                      leading: "circle", trailing: "circle.lefthalf.filled") { v in model.adjust(id) { $0.contrast = v } }
+            AdjustRow(title: "Midtones", valueText: p.midtones == 1 ? "Normal" : signed((p.midtones - 1) * 100),
+                      value: p.midtones, range: 0.7...1.3, neutral: 1,
+                      leading: "circle.bottomhalf.filled", trailing: "circle.tophalf.filled") { v in model.adjust(id) { $0.midtones = v } }
+            AdjustRow(title: "Tint", valueText: p.tint == 0 ? "Neutral" : (p.tint < 0 ? "Green \(Int((-p.tint * 100).rounded()))" : "Magenta \(Int((p.tint * 100).rounded()))"),
+                      value: p.tint, range: -1...1, neutral: 0, tint: .purple,
+                      leading: "leaf", trailing: "heart") { v in model.adjust(id) { $0.tint = v } }
+            let open = levels.on || levelsOpen
+            HoverRow(action: { levels.on.toggle() }) {
+                HStack {
+                    Text("Red, Green and Blue Levels").font(.system(size: 13))
+                    Spacer()
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
+            if open {
+                AdjustRow(title: "Red", valueText: "\(Int((p.red * 100).rounded()))%", value: p.red, range: 0.5...1, neutral: 1,
+                          tint: .red, leading: "circle", trailing: "circle.fill") { v in model.adjust(id) { $0.red = v } }
+                AdjustRow(title: "Green", valueText: "\(Int((p.green * 100).rounded()))%", value: p.green, range: 0.5...1, neutral: 1,
+                          tint: .green, leading: "circle", trailing: "circle.fill") { v in model.adjust(id) { $0.green = v } }
+                AdjustRow(title: "Blue", valueText: "\(Int((p.blue * 100).rounded()))%", value: p.blue, range: 0.5...1, neutral: 1,
+                          tint: .blue, leading: "circle", trailing: "circle.fill") { v in model.adjust(id) { $0.blue = v } }
+            }
+            Text(model.canSaturate.contains(id)
+                 ? "Reds too strong? Lower Saturation, or open the levels and bring Red down a little. Saturation uses a colour profile Prism makes from this monitor's own primaries; the rest adjust its picture directly. All of it is undone if Prism quits and comes back when it opens."
+                 : "Reds too strong? Open the levels and bring Red down a little. These adjust the monitor's picture directly; they're undone if Prism quits and come back when it opens.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 4)
+        }
+    }
+
+    private func signed(_ v: Double) -> String {
+        let n = Int(v.rounded())
+        return n > 0 ? "Brighter +\(n)" : "Darker \(n)"
     }
 }
 

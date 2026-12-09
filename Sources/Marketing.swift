@@ -8,6 +8,8 @@ extension Model {
     static func demo() -> Model {
         let m = Model()
         m.isDemo = true
+        m.staticLayout = true
+        m.settings = .defaults
         let builtIn: CGDirectDisplayID = 1, monitor: CGDirectDisplayID = 2, pad: CGDirectDisplayID = 3
         m.displays = [
             DisplayInfo(id: builtIn, name: "Built-in Liquid Retina XDR Display", isBuiltIn: true, isSidecar: false,
@@ -53,7 +55,8 @@ extension Model {
                          blue: .init(x: 0.150, y: 0.058), white: .init(x: 0.3127, y: 0.3290)),
             hdr: "HDR10 · 600 nits peak", connection: "DisplayPort", bitDepth: 10)
         m.nativeWarmth = [monitor: 6500]
-        m.warmth = [monitor: 5900]
+        m.pictures = [monitor: PictureSettings(kelvin: 5900, contrast: 1.06, red: 0.9, saturation: 0.92)]
+        m.canSaturate = [monitor]
         m.following = [monitor]
         return m
     }
@@ -241,6 +244,29 @@ enum Marketing {
                 MatchSection(model: monitor, id: 2)
             }
         }, size: size, to: dir + "/identify.png")
+
+        let tune = demoModel(.external(2))
+        save(feature(variant: 1, eyebrow: "Picture controls", title: "Tune the picture.\nTame the reds.",
+                     text: "Saturation, contrast, midtones, tint and separate red, green and blue levels for every monitor. Saturation comes from a colour profile Prism builds from the panel's own primaries; the rest go straight into the monitor's picture.") {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailHeader(title: "Horizon 27 4K") {}
+                PictureSection(model: tune, id: 2, levelsOpen: true)
+            }
+        }, size: size, to: dir + "/picture.png")
+
+        let custom = demoModel(.advanced)
+        custom.settings.batteryLimit = 30
+        custom.settings.idleSleep = 15
+        custom.settings.shortcut = .ctrlOptP
+        save(feature(variant: 3, eyebrow: "Advanced settings", title: "Make it\nyours.",
+                     text: "Choose the battery level where the lid-closed hold lets go, how long the Mac may sit idle, how dark software dimming goes, the menu bar icon, a keyboard shortcut and which sections the panel shows.") {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailHeader(title: "Advanced Settings") {}
+                LidSettings(model: custom)
+                PanelDivider()
+                MenuBarSettings(model: custom)
+            }
+        }, size: size, to: dir + "/advanced.png")
 
         let pad = demoModel(.iPad)
         save(feature(variant: 3, eyebrow: "Sidecar + Universal Control", title: "Your iPad,\nthree ways.",

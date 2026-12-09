@@ -214,6 +214,7 @@ struct ScreenDetails: Equatable {
     var hdr: String?
     var connection: String?
     var bitDepth: Int?
+    var gamma: Double?
 
     var sizeText: String? {
         guard let d = diagonalInches else { return nil }
@@ -270,6 +271,7 @@ enum Identity {
             }
             d.connection = edid.interface
             d.bitDepth = edid.bitDepth
+            d.gamma = edid.gamma
         }
         let mm = CGDisplayScreenSize(id)
         if d.diagonalInches == nil, mm.width > 0 { d.diagonalInches = (mm.width * mm.width + mm.height * mm.height).squareRoot() / 25.4 }

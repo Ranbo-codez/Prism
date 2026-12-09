@@ -26,6 +26,8 @@ enum ColorProfiles {
                   let name = dict[kColorSyncProfileDescription.takeUnretainedValue() as String] as? String,
                   let url = dict[kColorSyncProfileURL.takeUnretainedValue() as String] as? URL
             else { return true }
+            // Prism's own saturation profiles are an implementation detail: don't list them.
+            if url.lastPathComponent.hasPrefix(SaturationProfiles.prefix) { return true }
             collector.items.append(ProfileInfo(name: name, url: url))
             return true
         }, nil, context, nil)
