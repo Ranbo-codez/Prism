@@ -1,0 +1,285 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+
+enum Page: Equatable {
+    case main, builtIn, external(CGDirectDisplayID), iPad, options
+}
+
+enum IPadMode: Equatable { case off, extended, mirrored, connecting }
+enum LinkState: Equatable { case unknown, linked, unlinked, working }
+
+/// Everything the panel shows. Reads come from the system; writes go straight back to it.
+final class Model: ObservableObject {
+    @Published var page: Page = .main
+    @Published var displays: [DisplayInfo] = []
+    @Published var builtInBrightness: Double = 0.5
+    @Published var externalBrightness: [CGDirectDisplayID: Double] = [:]
+    @Published var externalMethod: [CGDirectDisplayID: ExternalBrightness.Method] = [:]
+    @Published var darkMode = false
+    @Published var nightShift = false
+    @Published var nightShiftWarmth = 0.5
+    @Published var nightShiftSupported = true
+    @Published var trueTone = false
+    @Published var trueToneAvailable = false
+    @Published var activePreset: PresetInfo?
+    @Published var presets: [PresetInfo] = []
+    @Published var profiles: [ProfileInfo] = []
+    @Published var currentProfile: [CGDirectDisplayID: String] = [:]
+    @Published var customProfile: [CGDirectDisplayID: URL] = [:]
+    @Published var iPads: [IPadInfo] = []
+    @Published var selectedIPadID: String? = UserDefaults.standard.string(forKey: "ipad.selected") {
+        didSet { UserDefaults.standard.set(selectedIPadID, forKey: "ipad.selected") }
+    }
+    @Published var mirrorSourceID: CGDirectDisplayID = CGDirectDisplayID(UserDefaults.standard.integer(forKey: "ipad.mirrorSource")) {
+        didSet { UserDefaults.standard.set(Int(mirrorSourceID), forKey: "ipad.mirrorSource") }
+    }
+    @Published var iPadBusy = false
+    @Published var iPadMessage: String?
+    @Published var linkState: LinkState = .unknown
+    @Published var linkMessage: String?
+    @Published var accessibilityTrusted = false
+    @Published var clamshellEnabled = false
+    @Published var clamshellStatus: ClamshellKeeper.Status = .off
+    @Published var clamshellMessage: String?
+    @Published var launchAtLogin = false
+    @Published var busyPreset: Int?
+
+    var onSizeChange: ((CGSize) -> Void)?
+    private var lastBrightnessWrite = Date.distantPast
+    private var lastWarmthWrite = Date.distantPast
+
+    var builtIn: DisplayInfo? { displays.first { $0.isBuiltIn } }
+    var externals: [DisplayInfo] { displays.filter { $0.isPhysicalExternal } }
+    var sidecarDisplay: DisplayInfo? { displays.first { $0.isSidecar } }
+    var mirrorSources: [DisplayInfo] { displays.filter { !$0.isSidecar && !$0.isAirPlay && $0.mirrors == 0 } }
+
+    var selectedIPad: IPadInfo? {
+        iPads.first { $0.id == selectedIPadID } ?? iPads.first(where: \.connected) ?? iPads.first
+    }
+
+    var iPadMode: IPadMode {
+        if iPadBusy { return .connecting }
+        guard selectedIPad?.connected == true else { return .off }
+        guard let sc = sidecarDisplay else { return .extended }
+        return (sc.mirrors != 0 || CGDisplayIsInMirrorSet(sc.id) != 0) ? .mirrored : .extended
+    }
+
+    // MARK: Refresh
+
+    func refreshDisplays() {
+        DisplayCatalog.shared.reload()
+        displays = DisplayCatalog.shared.onlineDisplays()
+        ExternalBrightness.shared.sync(with: displays)
+        if !mirrorSources.contains(where: { $0.id == mirrorSourceID }) {
+            mirrorSourceID = mirrorSources.first(where: \.isMain)?.id ?? mirrorSources.first?.id ?? 0
+        }
+        refresh()
+    }
+
+    func refresh() {
+        if let b = builtIn {
+            if Date().timeIntervalSince(lastBrightnessWrite) > 1.2, let v = BuiltInBrightness.get(b.id) {
+                setIfChanged(\.builtInBrightness, v)
+            }
+            let preset = DisplayCatalog.shared.activePreset(for: b.id)
+            if preset != activePreset { activePreset = preset }
+        }
+        let eb = Dictionary(uniqueKeysWithValues: externals.map { ($0.id, ExternalBrightness.shared.value($0.id)) })
+        if eb != externalBrightness && Date().timeIntervalSince(lastBrightnessWrite) > 1.2 { externalBrightness = eb }
+        let em = Dictionary(uniqueKeysWithValues: externals.map { ($0.id, ExternalBrightness.shared.method($0.id)) })
+        if em != externalMethod { externalMethod = em }
+
+        setIfChanged(\.darkMode, DarkMode.isOn)
+        setIfChanged(\.nightShiftSupported, NightShift.shared.isSupported)
+        setIfChanged(\.nightShift, NightShift.shared.isOn)
+        if Date().timeIntervalSince(lastWarmthWrite) > 1.2 { setIfChanged(\.nightShiftWarmth, NightShift.shared.strength) }
+        setIfChanged(\.trueToneAvailable, TrueTone.shared.isAvailable)
+        setIfChanged(\.trueTone, TrueTone.shared.isOn)
+
+        let pads = Sidecar.shared.devices()
+        if pads != iPads { iPads = pads }
+        setIfChanged(\.accessibilityTrusted, KeyboardMouseLink.isTrusted)
+
+        setIfChanged(\.clamshellEnabled, ClamshellKeeper.shared.enabled)
+        setIfChanged(\.clamshellStatus, ClamshellKeeper.shared.status)
+        setIfChanged(\.launchAtLogin, SMAppService.mainApp.status == .enabled)
+    }
+
+    private func setIfChanged<T: Equatable>(_ key: ReferenceWritableKeyPath<Model, T>, _ value: T) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
+    }
+
+    /// Loads the slower lists (presets, colour profiles) when a detail page opens.
+    func loadDetails(for id: CGDirectDisplayID) {
+        presets = DisplayCatalog.shared.presets(for: id)
+        if profiles.isEmpty { profiles = ColorProfiles.installedDisplayProfiles() }
+        currentProfile[id] = ColorProfiles.currentProfileName(for: id)
+        customProfile[id] = ColorProfiles.customProfileURL(for: id)
+    }
+
+    // MARK: Brightness
+
+    func setBuiltInBrightness(_ v: Double) {
+        builtInBrightness = v
+        lastBrightnessWrite = Date()
+        if let b = builtIn { BuiltInBrightness.set(b.id, v) }
+    }
+
+    func setExternalBrightness(_ id: CGDirectDisplayID, _ v: Double) {
+        externalBrightness[id] = v
+        lastBrightnessWrite = Date()
+        ExternalBrightness.shared.set(id, v)
+    }
+
+    // MARK: Toggles
+
+    func toggleDarkMode() { DarkMode.set(!darkMode); darkMode.toggle() }
+    func toggleNightShift() { NightShift.shared.set(!nightShift); nightShift.toggle() }
+    func toggleTrueTone() { TrueTone.shared.set(!trueTone); trueTone.toggle() }
+    func setWarmth(_ v: Double) { nightShiftWarmth = v; lastWarmthWrite = Date(); NightShift.shared.setStrength(v) }
+
+    // MARK: Presets and profiles
+
+    func choosePreset(_ preset: PresetInfo) {
+        guard let b = builtIn, busyPreset == nil else { return }
+        busyPreset = preset.id
+        DispatchQueue.main.async {
+            DisplayCatalog.shared.setPreset(preset.id, for: b.id)
+            self.busyPreset = nil
+            ExternalBrightness.shared.rebaseSoftwareDimming()
+            self.loadDetails(for: b.id)
+            self.refresh()
+        }
+    }
+
+    func chooseProfile(_ url: URL?, for id: CGDirectDisplayID) {
+        ColorProfiles.setProfile(url, for: id)
+        // ColorSync applies the change asynchronously; re-read shortly after.
+        for delay in [0.3, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                ExternalBrightness.shared.rebaseSoftwareDimming()
+                self.loadDetails(for: id)
+            }
+        }
+    }
+
+    // MARK: iPad (Sidecar)
+
+    func setIPadMode(_ target: IPadMode) {
+        guard let pad = selectedIPad, !iPadBusy else { return }
+        iPadMessage = nil
+        let current = iPadMode
+        if target == current || target == .off {
+            // Pressing the active mode again turns Sidecar off.
+            iPadBusy = true
+            Sidecar.shared.disconnect(pad.id) { error in
+                self.iPadBusy = false
+                self.iPadMessage = error
+                self.afterSidecarChange()
+            }
+            return
+        }
+        if current == .off {
+            iPadBusy = true
+            Sidecar.shared.connect(pad.id) { error in
+                if let error {
+                    self.iPadBusy = false
+                    self.iPadMessage = error
+                    self.refresh()
+                    return
+                }
+                self.waitForSidecarDisplay(attempts: 40) { display in
+                    self.iPadBusy = false
+                    if let display { self.applyMirror(target == .mirrored, display) }
+                    else { self.iPadMessage = "Sidecar started, but its display hasn't appeared yet." }
+                    self.afterSidecarChange()
+                }
+            }
+        } else if let sc = sidecarDisplay {
+            applyMirror(target == .mirrored, sc)
+            afterSidecarChange()
+        }
+    }
+
+    private func applyMirror(_ mirror: Bool, _ display: DisplayInfo) {
+        let source = mirrorSources.first { $0.id == mirrorSourceID }?.id ?? mirrorSources.first?.id
+        if !Sidecar.mirror(display.id, of: mirror ? source : nil) {
+            iPadMessage = mirror ? "macOS refused to mirror to the iPad." : "macOS refused to stop mirroring."
+        }
+    }
+
+    private func waitForSidecarDisplay(attempts: Int, _ done: @escaping (DisplayInfo?) -> Void) {
+        DisplayCatalog.shared.reload()
+        if let d = DisplayCatalog.shared.onlineDisplays().first(where: \.isSidecar) { done(d); return }
+        guard attempts > 0 else { done(nil); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.waitForSidecarDisplay(attempts: attempts - 1, done) }
+    }
+
+    private func afterSidecarChange() {
+        refreshDisplays()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshDisplays() }
+    }
+
+    func toggleKeyboardMouseLink() {
+        guard let pad = selectedIPad else { return }
+        guard KeyboardMouseLink.isTrusted else {
+            KeyboardMouseLink.requestTrust()
+            linkMessage = "Allow Prism in Privacy & Security › Accessibility, then try again."
+            return
+        }
+        linkState = .working
+        linkMessage = nil
+        KeyboardMouseLink.shared.toggle(deviceName: pad.name) { outcome in
+            switch outcome {
+            case .linked: self.linkState = .linked
+            case .unlinked: self.linkState = .unlinked
+            case .failed(let why): self.linkState = .unknown; self.linkMessage = why
+            }
+        }
+    }
+
+    // MARK: Clamshell
+
+    func setClamshell(_ on: Bool) {
+        clamshellMessage = nil
+        let keeper = ClamshellKeeper.shared
+        if on && !keeper.helperInstalled {
+            keeper.installHelper { error in
+                if let error { self.clamshellMessage = error; keeper.enabled = false }
+                else { keeper.enabled = true }
+                self.refresh()
+            }
+            return
+        }
+        keeper.enabled = on
+        refresh()
+    }
+
+    func removeClamshellHelper() {
+        ClamshellKeeper.shared.enabled = false
+        ClamshellKeeper.shared.removeHelper { error in
+            self.clamshellMessage = error
+            self.refresh()
+        }
+    }
+
+    func sleepNow() { ClamshellKeeper.shared.sleepNow() }
+
+    // MARK: Options
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Prism: launch at login: %@", error.localizedDescription)
+        }
+        refresh()
+    }
+
+    func openDisplaySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
