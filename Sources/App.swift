@@ -49,16 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panel.isVisible ? self.closePanel() : self.showPanel()
         }
 
-        // Development aid: writes what the open panel's content looks like (without the glass) to a PNG.
-        DistributedNotificationCenter.default().addObserver(forName: .init("com.ranbirdhall.prism.debugsnap"), object: nil, queue: .main) { [weak self] note in
-            guard let self, let path = note.object as? String, let view = self.panel.contentView,
-                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-            NSLog("Prism debugsnap panel=%@ hosting=%@ content=%@", NSStringFromRect(self.panel.frame),
-                  NSStringFromRect(self.hosting.frame), NSStringFromSize(self.contentSize))
-        }
-
         // Software dimming can be undone by ColorSync/Night Shift; check and re-apply cheaply.
         gammaTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
             ExternalBrightness.shared.verifySoftwareDimming()
