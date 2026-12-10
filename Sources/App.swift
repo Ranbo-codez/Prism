@@ -42,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BrightnessKeys.shared.onPress = { [weak self] up, fine, targets in self?.brightnessKey(up: up, fine: fine, targets: targets) }
         BrightnessKeys.shared.onStateChange = { [weak self] in self?.model.refresh() }
         model.onPreviewHUD = { [weak self] in self?.previewHUD() }
+        Updater.shared.useTestFeedIfSet()
+        Updater.shared.onChange = { [weak self] in self?.model.syncUpdates() }
+        model.syncUpdates()
         ExternalBrightness.shared.setDimFloor(PrismSettings.current.dimFloor)
         ExternalBrightness.shared.onChange = { [weak self] in self?.model.refresh() }
         ClamshellKeeper.shared.onChange = { [weak self] in self?.model.refresh(); self?.applyMenuBar() }
@@ -74,9 +77,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panel.isVisible ? self.closePanel() : self.showPanel()
         }
 
+        // Updates: a first check shortly after launch, then every six hours; auto-install when it's quiet.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.checkForUpdatesIfDue(force: true) }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.checkForUpdatesIfDue(force: false)
+            self?.autoInstallIfQuiet()
+        }
+
         // Software dimming can be undone by ColorSync/Night Shift; check and re-apply cheaply.
         gammaTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
             ExternalBrightness.shared.verifySoftwareDimming()
+        }
+    }
+
+    // MARK: Updates
+
+    private var updateTimer: Timer?
+    private var autoInstallFailed: [Version: Date] = [:]
+    static let updateInterval: TimeInterval = 6 * 3600
+
+    private func checkForUpdatesIfDue(force: Bool) {
+        guard model.settings.checkForUpdates, !Updater.shared.phase.isBusy else { return }
+        let due = Updater.shared.lastCheck.map { Date().timeIntervalSince($0) > Self.updateInterval } ?? true
+        if force || due { Updater.shared.check() }
+    }
+
+    /// With "Install updates automatically" on: install a new version once the panel is closed and the Mac
+    /// has had no keyboard or mouse input for two minutes. A version that failed waits six hours before a retry.
+    private func autoInstallIfQuiet() {
+        let s = model.settings
+        guard s.checkForUpdates, s.autoInstallUpdates, !panel.isVisible, !Updater.shared.phase.isBusy,
+              let update = model.availableUpdate, update.version.description != model.ignoredUpdate else { return }
+        if let failed = autoInstallFailed[update.version], Date().timeIntervalSince(failed) < Self.updateInterval { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+        guard idle >= 120 else { return }
+        model.updateWorking = update.version
+        Updater.shared.install(update) { [weak self] result in
+            if case .failure = result { self?.autoInstallFailed[update.version] = Date() }
         }
     }
 
@@ -165,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.shortcutAvailable = HotKey.shared.available
         }
         if old.dimFloor != new.dimFloor { ExternalBrightness.shared.setDimFloor(new.dimFloor) }
+        if new.checkForUpdates && !old.checkForUpdates { Updater.shared.check() }
         if old.brightnessKeys != new.brightnessKeys { BrightnessKeys.shared.setEnabled(new.brightnessKeys != .off) }
         if !new.showBrightnessHUD { BrightnessHUD.shared.hide() }
         if old.softwareOnly != new.softwareOnly {
@@ -249,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshShadow()
         statusItem.button?.highlight(true)
 
+        checkForUpdatesIfDue(force: false)
         refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.model.refresh() }
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in

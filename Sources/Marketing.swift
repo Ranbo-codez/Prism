@@ -293,6 +293,34 @@ enum Marketing {
             .offset(x: size.width - 66 - 320, y: 124)
         }, size: size, to: dir + "/keys.png")
 
+        // Updates: the box at the top of the panel, and every version on the Updates page.
+        let upd = demoModel(.main)
+        upd.settings.showAppearance = false
+        upd.settings.showIPad = false
+        upd.settings.showLidClosed = false
+        upd.displays.removeAll { $0.isSidecar }
+        upd.currentVersion = Version("1.3.0")!
+        upd.releases = demoReleases(including: "1.4.0")
+        save(feature(variant: 2, eyebrow: "Updates", title: "A new version?\nIgnore or Install.",
+                     text: "When a new version comes out, a small box at the top of the panel says so. Install it in one click, or turn on automatic updates and let Prism do it while you're away. Every download is checked before it's installed.") {
+            MainPage(model: upd)
+        }, size: size, to: dir + "/updates.png")
+
+        let versions = demoModel(.updates)
+        versions.currentVersion = Version("1.3.0")!
+        versions.releases = demoReleases(including: nil)
+        versions.lastUpdateCheck = Date().addingTimeInterval(-600)
+        save(feature(variant: 1, eyebrow: "Any version", title: "Prefer an older one?\nGo back.",
+                     text: "Every released version is listed with what changed. Pick any of them, newer or older, and Prism installs it and restarts. Nothing is ever left half-installed.") {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailHeader(title: "Updates") {}
+                SectionTitle(text: "All Versions")
+                ForEach(versions.releases) { r in
+                    VersionRow(model: versions, release: r, latest: r.id == "1.3.0", expanded: r.id == "1.2.0", busy: false) {}
+                }
+            }
+        }, size: size, to: dir + "/versions.png")
+
         let pad = demoModel(.iPad)
         save(feature(variant: 3, eyebrow: "Sidecar + Universal Control", title: "Your iPad,\nthree ways.",
                      text: "Extend your desktop onto it, mirror any display to it, or link your keyboard and trackpad so one pointer moves across both. Prism shows your iPad by its own name.") {
@@ -338,6 +366,25 @@ enum Marketing {
            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
             try? png.write(to: URL(fileURLWithPath: dir + "/icon.png"))
         }
+    }
+
+    /// The real releases (with their real dates), plus an example future one for the update box.
+    private static func demoReleases(including future: String?) -> [Release] {
+        let f = ISO8601DateFormatter()
+        let base = "https://github.com/Ranbo-codez/Prism/releases/download"
+        func r(_ v: String, _ date: String, _ notes: String) -> Release {
+            Release(version: Version(v)!, title: "Prism \(v)", notes: notes, published: f.date(from: date), page: nil,
+                    dmg: .init(url: URL(string: "\(base)/v\(v)/Prism.dmg")!, size: 0, digest: nil),
+                    signature: Version(v)! >= UpdateTrust.firstSigned ? .init(url: URL(string: "\(base)/v\(v)/Prism.dmg.sig")!, size: 0, digest: nil) : nil)
+        }
+        var list = [
+            r("1.3.0", "2026-12-10T18:00:00Z", "- Updates inside Prism: install new versions, or go back to any earlier one\n- Optional automatic updates"),
+            r("1.2.0", "2026-12-10T07:52:20Z", "- Brightness keys for monitors with the lid closed\n- A brightness bar in macOS's style, placed where you like"),
+            r("1.1.0", "2026-12-09T11:31:29Z", "- Picture controls and monitor matching"),
+            r("1.0.0", "2026-12-09T07:38:15Z", "- First release"),
+        ]
+        if let future { list.insert(r(future, "2027-01-15T10:00:00Z", "- An example of a future release"), at: 0) }
+        return list
     }
 
     @MainActor

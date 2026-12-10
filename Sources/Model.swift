@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 enum Page: Equatable {
-    case main, builtIn, external(CGDirectDisplayID), iPad, options, advanced
+    case main, builtIn, external(CGDirectDisplayID), iPad, options, advanced, updates
 }
 
 enum IPadMode: Equatable { case off, extended, mirrored, connecting }
@@ -40,6 +40,17 @@ final class Model: ObservableObject {
     @Published var linkMessage: String?
     @Published var keyboardMouseAvailable = false
     @Published var accessibilityTrusted = false
+    // Updates
+    @Published var releases: [Release] = []
+    @Published var updatePhase: Updater.Phase = .idle
+    /// The release being downloaded or installed.
+    @Published var updateWorking: Version?
+    @Published var lastUpdateCheck: Date?
+    @Published var ignoredUpdate: String? = UserDefaults.standard.string(forKey: "update.ignored") {
+        didSet { if !isDemo { UserDefaults.standard.set(ignoredUpdate, forKey: "update.ignored") } }
+    }
+    var currentVersion = Version.current
+
     /// Prism is watching the brightness keys (Options › Advanced › Brightness Keys).
     @Published var keysActive = false
     @Published var clamshellEnabled = false
@@ -177,6 +188,49 @@ final class Model: ObservableObject {
         currentProfile[id] = ColorProfiles.currentProfileName(for: id)
         customProfile[id] = ColorProfiles.customProfileURL(for: id)
     }
+
+    // MARK: Updates
+
+    /// The newest release newer than this copy that Prism can check before installing.
+    var availableUpdate: Release? { releases.first { $0.version > currentVersion && $0.isCheckable } }
+
+    /// The "Update available" box: shown for a new version unless it was ignored or the box is turned off,
+    /// and always while an install is under way or has just failed.
+    var showUpdateCard: Bool {
+        guard settings.checkForUpdates else { return false }
+        if updateWorking != nil { return true }
+        guard settings.showUpdateNotice, let update = availableUpdate else { return false }
+        return update.version.description != ignoredUpdate
+    }
+
+    func syncUpdates() {
+        let u = Updater.shared
+        setIfChanged(\.releases, u.releases)
+        setIfChanged(\.updatePhase, u.phase)
+        setIfChanged(\.lastUpdateCheck, u.lastCheck)
+        if let w = u.working { setIfChanged(\.updateWorking, w) }
+        else if case .failed = u.phase {}   // keep the failed install's box up until it's dismissed
+        else { setIfChanged(\.updateWorking, nil) }
+    }
+
+    func checkForUpdates() {
+        guard !isDemo else { return }
+        Updater.shared.check()
+    }
+
+    func installUpdate(_ release: Release) {
+        guard !isDemo else { return }
+        updateWorking = release.version
+        Updater.shared.install(release)
+    }
+
+    func ignoreUpdate() {
+        ignoredUpdate = availableUpdate?.version.description
+        if case .failed = updatePhase { updateWorking = nil }
+    }
+
+    /// Clears a failed install from the panel.
+    func dismissUpdateError() { updateWorking = nil }
 
     // MARK: Brightness
 

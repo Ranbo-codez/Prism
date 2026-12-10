@@ -1,4 +1,5 @@
 import ColorSync
+import CryptoKit
 import IOKit.hid
 import AppKit
 import SwiftUI
@@ -458,6 +459,217 @@ enum DevTools {
         59: "control", 62: "right control", 123: "left arrow", 124: "right arrow", 125: "down arrow", 126: "up arrow",
         53: "escape",
     ]
+
+    /// Updates: versions, the GitHub feed, the checks that guard installs, and what the panel shows; then, with
+    /// the network, the real release list and real installs into a temporary folder (never over this copy):
+    /// 1.2.0 from GitHub, a locally signed 1.3.0, and three that must be refused (tampered, wrong key, wrong version).
+    @MainActor static func updatesTest() {
+        var failures = 0
+        func check(_ ok: Bool, _ text: String) { print((ok ? "PASS  " : "FAIL  ") + text); if !ok { failures += 1 } }
+        func v(_ t: String) -> Version { Version(t)! }
+
+        check(Version("v1.3.0")?.parts == [1, 3, 0] && v("1.10") > v("1.9") && v("2") > v("1.99.99") && v("1.3") == v("1.3.0"),
+              "Versions compare part by part (1.10 > 1.9, 1.3 = 1.3.0)")
+        check(Version("1.x") == nil && Version("") == nil && Version("1..2") == nil && Version("-1") == nil, "Nonsense versions are refused")
+        check(Set([v("1.3"), v("1.3.0")]).count == 1, "1.3 and 1.3.0 are the same version")
+
+        let base = "https://github.com/Ranbo-codez/Prism/releases/download"
+        let sample = """
+        [{"tag_name":"v1.4.0","name":"Prism 1.4","body":"### New\\n- **Faster** things\\nSHA-256 of Prism.dmg: `x`","draft":false,"prerelease":false,
+          "published_at":"2027-01-02T10:00:00Z","assets":[{"name":"Prism.dmg","size":10,"browser_download_url":"\(base)/v1.4.0/Prism.dmg"},
+          {"name":"Prism.dmg.sig","size":89,"browser_download_url":"\(base)/v1.4.0/Prism.dmg.sig"}]},
+         {"tag_name":"v1.5.0","draft":true,"assets":[{"name":"Prism.dmg","browser_download_url":"\(base)/v1.5.0/Prism.dmg"}]},
+         {"tag_name":"v1.6.0-beta","prerelease":true,"assets":[{"name":"Prism.dmg","browser_download_url":"\(base)/v1.6.0/Prism.dmg"}]},
+         {"tag_name":"v1.4.5","assets":[{"name":"Prism.dmg","browser_download_url":"https://evil.example/Prism.dmg"}]},
+         {"tag_name":"v1.3.5","assets":[{"name":"Other.zip","browser_download_url":"\(base)/v1.3.5/Other.zip"}]},
+         {"tag_name":"v1.2.0","assets":[{"name":"Prism.dmg","size":5,"browser_download_url":"\(base)/v1.2.0/Prism.dmg"}]},
+         {"tag_name":"v1.10.0","assets":[{"name":"Prism.dmg","browser_download_url":"\(base)/v1.10.0/Prism.dmg"}]}]
+        """
+        let parsed = ReleaseFeed.parse(Data(sample.utf8)) ?? []
+        check(parsed.map(\.id) == ["1.10.0", "1.4.0", "1.2.0"], "The feed keeps published releases with a Prism.dmg from this repository, newest first (\(parsed.map(\.id)))")
+        check(parsed.first { $0.id == "1.4.0" }?.signature != nil && parsed.first { $0.id == "1.10.0" }?.signature == nil, "A release's signature file is found when it has one")
+        check(parsed.first { $0.id == "1.4.0" }?.isCheckable == true && parsed.first { $0.id == "1.10.0" }?.isCheckable == false
+              && parsed.first { $0.id == "1.2.0" }?.isCheckable == true, "Signed and pinned releases can be checked; an unsigned new one can't")
+        check(ReleaseFeed.parse(Data("{\"message\":\"rate limited\"}".utf8)) == nil, "An error answer from GitHub isn't mistaken for a list")
+        check(VersionRow.summary("### New\n- **Faster** things\nSHA-256 of Prism.dmg: `x`") == ["Faster things"], "Release notes are summarised as plain text")
+
+        // The checks that guard every install.
+        let k = Curve25519.Signing.PrivateKey(), other = Curve25519.Signing.PrivateKey()
+        let dmg = Data((0..<4096).map { UInt8($0 % 251) })
+        let sig = Data(((try? k.signature(for: dmg))?.base64EncodedString() ?? "").utf8)
+        var tampered = dmg; tampered[100] ^= 1
+        check(UpdateTrust.problem(dmg: dmg, version: v("1.4.0"), signature: sig, key: k.publicKey) == nil, "A correctly signed 1.4.0 passes")
+        check(UpdateTrust.problem(dmg: tampered, version: v("1.4.0"), signature: sig, key: k.publicKey) != nil, "One changed byte is refused")
+        check(UpdateTrust.problem(dmg: dmg, version: v("1.4.0"), signature: sig, key: other.publicKey) != nil, "A signature from another key is refused")
+        check(UpdateTrust.problem(dmg: dmg, version: v("1.4.0"), signature: nil, key: k.publicKey) != nil, "A 1.3-or-later release without a signature is refused")
+        check(UpdateTrust.problem(dmg: dmg, version: v("1.2.0"), signature: sig, key: k.publicKey) != nil, "1.2.0 must match its recorded SHA-256, signature or not")
+        check(UpdateTrust.problem(dmg: dmg, version: v("1.1.5"), signature: sig, key: k.publicKey) != nil, "An unknown version before 1.3 is refused")
+        check(UpdateTrust.releaseKey != nil, "Prism's release key is built in")
+        if let path = argument(after: "--selftest-updates"), !path.hasPrefix("--"),
+           let real = FileManager.default.contents(atPath: path), let realSig = FileManager.default.contents(atPath: path + ".sig") {
+            check(UpdateTrust.problem(dmg: real, version: Version.current, signature: realSig, key: UpdateTrust.releaseKey) == nil,
+                  "The release DMG at \((path as NSString).lastPathComponent) is signed with Prism's release key")
+        }
+
+        // What the panel shows.
+        let m = Model()
+        m.isDemo = true
+        m.settings = .defaults
+        m.currentVersion = v("1.3.0")
+        m.ignoredUpdate = nil
+        m.releases = parsed
+        check(m.availableUpdate?.id == "1.4.0" && m.showUpdateCard, "With 1.3.0 installed, 1.4.0 is offered (1.10.0 is unsigned, so it isn't)")
+        m.ignoredUpdate = "1.4.0"
+        check(!m.showUpdateCard && m.availableUpdate?.id == "1.4.0", "Ignore hides the box for that version; the Updates page still offers it")
+        m.ignoredUpdate = nil; m.settings.showUpdateNotice = false
+        check(!m.showUpdateCard, "The box can be turned off")
+        m.settings.showUpdateNotice = true; m.settings.checkForUpdates = false
+        check(!m.showUpdateCard, "No box when update checks are off")
+        m.settings.checkForUpdates = true; m.currentVersion = v("1.4.0")
+        check(m.availableUpdate == nil && !m.showUpdateCard, "Nothing to offer when you have the newest checkable version")
+        let d = PrismSettings.defaults
+        check(d.checkForUpdates && d.showUpdateNotice && !d.autoInstallUpdates, "By default Prism checks and shows updates, and doesn't install by itself")
+
+        check(Updater.cantReplace(URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Prism.app")) != nil
+              && Updater.cantReplace(URL(fileURLWithPath: "/Volumes/Prism/Prism.app")) != nil
+              && Updater.cantReplace(URL(fileURLWithPath: "/System/Applications/Prism.app")) != nil,
+              "Won't try to update a copy running from the disk image, a quarantine copy or a folder it can't write to")
+
+        // The swap script puts the old copy back if the new one can't be moved in.
+        let fm = FileManager.default
+        let t2 = fm.temporaryDirectory.appendingPathComponent("prism-swap-\(UUID().uuidString)")
+        try? fm.createDirectory(at: t2.appendingPathComponent("Prism.app/Contents"), withIntermediateDirectories: true)
+        let swap = Process()
+        swap.executableURL = URL(fileURLWithPath: "/bin/sh")
+        swap.arguments = ["-c", Updater.swapScript, "t", "0", t2.appendingPathComponent("missing.app").path,
+                          t2.appendingPathComponent("Prism.app").path, t2.appendingPathComponent(".old.app").path, "0"]
+        swap.standardError = FileHandle.nullDevice
+        try? swap.run(); swap.waitUntilExit()
+        check(fm.fileExists(atPath: t2.appendingPathComponent("Prism.app/Contents").path) && !fm.fileExists(atPath: t2.appendingPathComponent(".old.app").path),
+              "If the new copy can't be moved in, the old one is put back")
+        try? fm.removeItem(at: t2)
+
+        // Live: the real release list, and real installs into a temporary folder.
+        live: do {
+            let u = Updater.shared
+            u.persist = false
+            var finished = false
+            u.check { _ in finished = true }
+            let deadline = Date().addingTimeInterval(30)
+            while !finished && Date() < deadline { spin(0.1) }
+            guard !u.releases.isEmpty else { print("SKIP  live update checks: GitHub couldn't be reached (\(u.phase))"); break live }
+            let ids = Set(u.releases.map(\.id))
+            check(["1.0.0", "1.1.0", "1.2.0"].allSatisfy(ids.contains), "GitHub's release list has 1.0.0, 1.1.0 and 1.2.0 (\(u.releases.map(\.id).joined(separator: ", ")))")
+            check(u.releases.filter { UpdateTrust.pinned[$0.id] != nil }.allSatisfy { $0.dmg.digest == "sha256:" + UpdateTrust.pinned[$0.id]! },
+                  "GitHub's own digests agree with the SHA-256s built into Prism")
+
+            let folder = fm.temporaryDirectory.appendingPathComponent("prism-install-\(UUID().uuidString)", isDirectory: true)
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: folder) }
+            let target = folder.appendingPathComponent("Prism.app")
+            _ = Updater.run("/usr/bin/ditto", [Bundle.main.bundleURL.path, target.path])
+            func installed() -> String? { NSDictionary(contentsOf: target.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String }
+            func install(_ r: Release) -> String? {
+                var result: Result<Void, Updater.InstallError>?
+                u.install(r, over: target, relaunch: false) { result = $0 }
+                let deadline = Date().addingTimeInterval(120)
+                while result == nil && Date() < deadline { spin(0.1) }
+                if case .failure(.failed(let m)) = result { return m }
+                return result == nil ? "timed out" : nil
+            }
+            func leftovers() -> [String] { ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(".Prism") } }
+
+            if let r12 = u.releases.first(where: { $0.id == "1.2.0" }) {
+                let error = install(r12)
+                check(error == nil && installed() == "1.2.0", "Going back to 1.2.0 from GitHub: downloaded, matched its SHA-256 and swapped in (now \(installed() ?? "?"))\(error.map { ": " + $0 } ?? "")")
+                check(leftovers().isEmpty && !fm.fileExists(atPath: Updater.downloads.appendingPathComponent("1.2.0").path), "Nothing is left behind: no old copy, no download")
+            }
+
+            // A locally signed 1.3.0, made from this build, served from file URLs with a test key.
+            let lab = folder.appendingPathComponent("feed", isDirectory: true)
+            let stage = lab.appendingPathComponent("stage", isDirectory: true)
+            try? fm.createDirectory(at: stage, withIntermediateDirectories: true)
+            _ = Updater.run("/usr/bin/ditto", [Bundle.main.bundleURL.path, stage.appendingPathComponent("Prism.app").path])
+            let goodDMG = lab.appendingPathComponent("good.dmg"), badDMG = lab.appendingPathComponent("bad.dmg")
+            _ = Updater.run("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Prism", "-srcfolder", stage.path, "-fs", "HFS+", "-format", "UDZO", "-ov", goodDMG.path])
+            let testKey = Curve25519.Signing.PrivateKey()
+            guard let good = fm.contents(atPath: goodDMG.path), let goodSig = try? testKey.signature(for: good) else {
+                check(false, "A test DMG could be made"); break live
+            }
+            var bad = good; bad[bad.count / 2] ^= 0xFF
+            fm.createFile(atPath: badDMG.path, contents: bad)
+            let goodSigFile = lab.appendingPathComponent("good.sig"), wrongSigFile = lab.appendingPathComponent("wrong.sig")
+            fm.createFile(atPath: goodSigFile.path, contents: Data(goodSig.base64EncodedString().utf8))
+            fm.createFile(atPath: wrongSigFile.path, contents: Data(((try? other.signature(for: good))?.base64EncodedString() ?? "").utf8))
+            func feed(_ tag: String, _ dmgFile: URL, _ sigFile: URL) -> URL {
+                let json = """
+                [{"tag_name":"\(tag)","assets":[{"name":"Prism.dmg","browser_download_url":"\(dmgFile.absoluteString)"},
+                  {"name":"Prism.dmg.sig","browser_download_url":"\(sigFile.absoluteString)"}]}]
+                """
+                let f = lab.appendingPathComponent("feed-\(UUID().uuidString).json")
+                fm.createFile(atPath: f.path, contents: Data(json.utf8))
+                return f
+            }
+            func release(from feedFile: URL) -> Release? {
+                u.useForTesting(feed: feedFile, key: testKey.publicKey)
+                var done = false
+                u.check { _ in done = true }
+                let deadline = Date().addingTimeInterval(10)
+                while !done && Date() < deadline { spin(0.05) }
+                return u.releases.first
+            }
+            let current = Version.current.description
+            if let r = release(from: feed("v\(current)", goodDMG, goodSigFile)) {
+                let error = install(r)
+                check(error == nil && installed() == current, "Updating to a signed \(current): checked against the key and swapped in (now \(installed() ?? "?"))\(error.map { ": " + $0 } ?? "")")
+            }
+            fm.createFile(atPath: target.appendingPathComponent("Contents/marker").path, contents: Data())
+            func refused(_ label: String, _ feedFile: URL, expect: String) {
+                guard let r = release(from: feedFile) else { check(false, label + " (no release)"); return }
+                let error = install(r)
+                check(error?.contains(expect) == true && fm.fileExists(atPath: target.appendingPathComponent("Contents/marker").path) && leftovers().isEmpty,
+                      label + " — refused, nothing changed (\(error ?? "it was installed!"))")
+            }
+            refused("A tampered DMG", feed("v\(current)", badDMG, goodSigFile), expect: "isn't signed with Prism's release key")
+            refused("A DMG signed with another key", feed("v\(current)", goodDMG, wrongSigFile), expect: "isn't signed with Prism's release key")
+            let fakeVersion = "\(Version.current.parts.first ?? 1).99.0"
+            let fakeSig = lab.appendingPathComponent("fake.sig")
+            fm.createFile(atPath: fakeSig.path, contents: Data(goodSig.base64EncodedString().utf8))
+            refused("A signed DMG whose app isn't the version the release claims", feed("v\(fakeVersion)", goodDMG, fakeSig), expect: "different version")
+            u.useForTesting(feed: ReleaseFeed.api, key: UpdateTrust.releaseKey)
+        }
+        print(failures == 0 ? "All update checks passed" : "\(failures) check(s) failed")
+    }
+
+    /// Makes a new release key: the private half (base64) on standard output, for piping straight into the
+    /// keychain, and the public half on standard error, for UpdateTrust.releaseKeyBase64. Run once.
+    static func makeReleaseKey() {
+        let key = Curve25519.Signing.PrivateKey()
+        FileHandle.standardOutput.write(Data((key.rawRepresentation.base64EncodedString() + "\n").utf8))
+        FileHandle.standardError.write(Data("public key: \(key.publicKey.rawRepresentation.base64EncodedString())\n".utf8))
+    }
+
+    /// Signs a release DMG: reads the private key (base64) from standard input, never from arguments or files,
+    /// and writes `<file>.sig`. Refuses if the key doesn't match the public key built into this copy of Prism.
+    static func signUpdate(_ path: String) -> Bool {
+        let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw = Data(base64Encoded: input), let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else {
+            print("No release key on standard input."); return false
+        }
+        guard key.publicKey.rawRepresentation == UpdateTrust.releaseKey?.rawRepresentation else {
+            print("That key doesn't match the release key built into Prism."); return false
+        }
+        guard let dmg = FileManager.default.contents(atPath: path), let signature = try? key.signature(for: dmg) else {
+            print("Couldn't read \(path)."); return false
+        }
+        let sig = signature.base64EncodedString() + "\n"
+        guard let publicKey = UpdateTrust.releaseKey, publicKey.isValidSignature(signature, for: dmg),
+              FileManager.default.createFile(atPath: path + ".sig", contents: Data(sig.utf8)) else {
+            print("Signing failed."); return false
+        }
+        print("Signed \(path) → \(path).sig (verified with the built-in public key)")
+        return true
+    }
 
     /// Settings stored by other versions decode safely. Doesn't read or write Prism's real preferences.
     static func settingsTest() {

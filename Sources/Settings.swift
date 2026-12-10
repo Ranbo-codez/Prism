@@ -28,6 +28,14 @@ struct PrismSettings: Codable, Equatable {
     var showBrightnessHUD = true
     var hudPosition = HUDPosition.topCenter
 
+    // Updates
+    /// Ask GitHub for new versions now and then. Off: Prism never connects to the internet.
+    var checkForUpdates = true
+    /// The "Update available" box at the top of the panel.
+    var showUpdateNotice = true
+    /// Install new versions by themselves, while the Mac isn't being used.
+    var autoInstallUpdates = false
+
     // Menu bar
     var icon = "sun.max"
     var showLevelInMenuBar = false
@@ -78,6 +86,7 @@ extension PrismSettings {
         read(.softwareOnly, &softwareOnly); read(.dimFloor, &dimFloor)
         read(.brightnessKeys, &brightnessKeys); read(.keySteps, &keySteps); read(.keysAllScreens, &keysAllScreens)
         read(.showBrightnessHUD, &showBrightnessHUD); read(.hudPosition, &hudPosition)
+        read(.checkForUpdates, &checkForUpdates); read(.showUpdateNotice, &showUpdateNotice); read(.autoInstallUpdates, &autoInstallUpdates)
         read(.icon, &icon); read(.showLevelInMenuBar, &showLevelInMenuBar); read(.shortcut, &shortcut)
         read(.showAppearance, &showAppearance); read(.showIPad, &showIPad); read(.showLidClosed, &showLidClosed)
         read(.showMonitorDetails, &showMonitorDetails); read(.showPercentages, &showPercentages)

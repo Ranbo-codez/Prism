@@ -24,6 +24,15 @@ if arguments.contains("--post-toggle") {
 if arguments.contains("--selftest-scroll") {
     MainActor.assumeIsolated { DevTools.scrollTest() }; exit(0)
 }
+if arguments.contains("--selftest-updates") {
+    MainActor.assumeIsolated { DevTools.updatesTest() }; exit(0)
+}
+if arguments.contains("--make-release-key") {
+    DevTools.makeReleaseKey(); exit(0)
+}
+if let path = argument(after: "--sign-update") {
+    exit(DevTools.signUpdate(path) ? 0 : 1)
+}
 if let dir = argument(after: "--post-brightness") {
     DevTools.postBrightness(up: dir == "up"); exit(0)
 }

@@ -287,6 +287,7 @@ struct RootView: View {
             case .iPad: IPadPage(model: model)
             case .options: OptionsPage(model: model)
             case .advanced: AdvancedPage(model: model)
+            case .updates: UpdatesPage(model: model)
             }
         }
         .padding(.vertical, 10)
@@ -337,6 +338,7 @@ struct MainPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if model.showUpdateCard { UpdateCard(model: model) }
             if let b = model.builtIn {
                 HeaderRow(title: b.name, subtitle: model.activePreset?.name, trailing: percent(model.builtInBrightness)) { model.page = .builtIn }
                 PanelSlider(value: model.builtInBrightness) { model.setBuiltInBrightness($0) }
@@ -656,6 +658,13 @@ struct IPadPage: View {
 struct OptionsPage: View {
     @ObservedObject var model: Model
 
+    private var updatesSubtitle: String {
+        let v = "Version \(model.currentVersion.description)"
+        if !model.settings.checkForUpdates { return v + " · checks off" }
+        if let u = model.availableUpdate { return v + " · \(u.version.description) available" }
+        return model.lastUpdateCheck == nil ? v : v + " · up to date"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DetailHeader(title: "Prism") { model.page = .main }
@@ -668,6 +677,7 @@ struct OptionsPage: View {
             HeaderRow(title: "Advanced Settings", subtitle: "Battery limit, brightness keys, menu bar, shortcut and more") {
                 model.page = .advanced
             }
+            HeaderRow(title: "Updates", subtitle: updatesSubtitle) { model.page = .updates }
             PanelDivider()
             SectionTitle(text: "Permissions")
             CheckRow(title: "Accessibility", subtitle: model.accessibilityTrusted

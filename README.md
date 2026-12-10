@@ -8,19 +8,20 @@
   <b>Every display setting on your Mac, one click away.</b><br>
   A native menu-bar panel for brightness, Dark Mode, Night Shift, True Tone, reference presets, colour profiles,<br>
   monitor identification, brightness keys for any monitor, iPad Sidecar and Universal Control, and running with the<br>
-  lid closed on battery.
+  lid closed on battery. Updates install in one click, and you can go back to any earlier version.
 </p>
 
 <p align="center">
   <img alt="macOS 14 or later" src="https://img.shields.io/badge/macOS-14%2B-1f6feb">
   <img alt="Apple silicon" src="https://img.shields.io/badge/Apple%20silicon-native-8250df">
   <img alt="Swift and SwiftUI" src="https://img.shields.io/badge/Swift-SwiftUI-f05138">
-  <img alt="No network code" src="https://img.shields.io/badge/network-none-2da44e">
+  <img alt="Network: update checks only, and you can turn them off" src="https://img.shields.io/badge/network-update%20checks%20only-2da44e">
   <img alt="Licence: PolyForm Noncommercial" src="https://img.shields.io/badge/licence-PolyForm%20NC-6e7781">
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="#-security-first"><b>Security</b></a> &nbsp;·&nbsp;
   <a href="#build-it-yourself-fully-offline"><b>Build it yourself</b></a> &nbsp;·&nbsp;
   <a href="#exactly-what-runs-with-your-password"><b>What runs with your password</b></a>
 </p>
@@ -38,6 +39,34 @@ presets, colour profiles, choosing which screen to mirror to your iPad, running 
 **Prism puts all of it in one panel that looks and feels like it shipped with macOS.** It's Liquid Glass on
 macOS 26 and later. It opens instantly, closes when you click away, and uses about **27 MB of memory and 0% CPU**
 while it waits in the menu bar.
+
+## 🔒 Security first
+
+An app that changes your displays, reads brightness keys and can keep the Mac awake should earn your trust,
+so you don't have to take any of it on faith:
+
+- **Every line is here.** About 7,000 lines of Swift and one build script. No dependencies, no package
+  manager, no binary files: even the icon is drawn in code.
+- **Don't want the DMG? Build it yourself, offline.** Download the source, then one command builds the app
+  on your own Mac. Apart from Apple's Command Line Tools (a one-time install from Apple), the build needs no
+  internet at all. You can prove it: this builds Prism with macOS's sandbox blocking every network
+  connection, and it still works.
+
+  ```bash
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' ./build.sh --install
+  ```
+
+  [Step-by-step instructions.](#build-it-yourself-fully-offline)
+- **One connection, and you can switch it off.** Prism's only network use is the update check, to GitHub.
+  It sends nothing about you. Turn it off and Prism never connects to anything. [Privacy](#privacy)
+- **Updates are signed.** Prism installs a new version only if it's signed with Prism's release key (1.0 to
+  1.2 must match their published files exactly), and it deletes anything that fails.
+  [How updates are checked](#-updates-and-going-back)
+- **Your password allows two commands, nothing else.** Lid Closed on Battery installs one rule that lets
+  Prism run exactly `pmset -a disablesleep 0` and `1`. [Exactly what runs with your password](#exactly-what-runs-with-your-password)
+- **Permissions only when you use the feature.** Accessibility, for the brightness keys and Universal
+  Control. No Screen Recording, no Full Disk Access. [Permissions](#permissions)
+- **Found a problem?** Report it privately through [Security › Report a vulnerability](../../security).
 
 ## What's inside
 
@@ -145,6 +174,33 @@ change. Prism gives the keys back:
 This needs Accessibility permission. Prism acts only on the two brightness keys and passes every other key
 on to macOS untouched. [Why it needs it.](#permissions)
 
+### 🔄 Updates, and going back
+
+<p align="center"><img src="docs/updates.png" width="880" alt="An Update available box at the top of the Prism panel, above the display sliders: Prism 1.4.0, you have 1.3.0, What's new, with Ignore and Install buttons"></p>
+
+From 1.3 on, Prism keeps itself up to date:
+
+- When a new version comes out, a small **Update available** box appears at the top of the panel. Click
+  **Install** and Prism downloads it, checks it, swaps it in and restarts in a second or two, or click
+  **Ignore** to hide the box until the next version. (The picture shows an example: 1.4 isn't out yet.)
+- Turn on **Install updates automatically** and Prism installs new versions by itself, once the panel is
+  closed and you've been away from the Mac for two minutes. It's off unless you turn it on.
+- You can turn the box off, or turn off update checks altogether, in **Options › Updates**.
+
+<p align="center"><img src="docs/versions.png" width="880" alt="Prism's Updates page listing every version: 1.3.0 marked Latest and Installed, then 1.2.0 opened to show what changed, a note that 1.2.0 can't update itself, and a Go Back to 1.2.0 button, then 1.1.0 and 1.0.0"></p>
+
+**Options › Updates** lists every version with what changed in it. Install any of them, newer or older:
+if you like 1.3 better than 1.5, go back to 1.3. Versions before 1.3 don't have the updater, so going back
+to 1.2 or earlier means downloading newer versions from GitHub yourself afterwards. Prism warns you
+first.
+
+**Nothing is installed unless it passes Prism's own check.** From 1.3 on, every release is signed with
+Prism's release key, and Prism refuses a download whose signature doesn't match the key built into it.
+1.0, 1.1 and 1.2 came out before signing began, so Prism holds their exact SHA-256 fingerprints and accepts
+only those files. Then the app inside must be Prism, be the version the release says it is, and have an
+intact code signature. A download that fails any of these is deleted and nothing changes. Prism waits until
+it has quit before it moves the old copy aside and the new one in, and puts the old one back if that fails.
+
 ### ⚙️ Make it yours
 
 <p align="center"><img src="docs/advanced.png" width="880" alt="Prism's Advanced Settings: a battery limit slider at 30%, sleep after no activity set to 15 minutes, the menu bar icon marker switch, six menu bar icon choices, a Show brightness switch and keyboard shortcut choices"></p>
@@ -196,7 +252,8 @@ Settings** undoes the lot.
 
 Get **Prism.dmg** from [Releases](../../releases/latest), open it and drag Prism to Applications.
 
-Prism is signed locally ("ad hoc"), not notarised by Apple, so the first launch needs one extra step:
+Prism is signed locally ("ad hoc"), not notarised by Apple, so the first launch needs one extra step
+(updates Prism installs itself don't need it again):
 
 1. Open Prism. macOS says it can't check it for malicious software. Click **Done**.
 2. Open **System Settings › Privacy & Security**, scroll down and click **Open Anyway** next to Prism.
@@ -206,12 +263,13 @@ If you'd rather trust only code you've read, build it yourself instead. It takes
 
 ## Build it yourself, fully offline
 
-All of Prism is in this repository: about 6,000 lines of Swift in [`Sources/`](Sources) and one
+All of Prism is in this repository: about 7,000 lines of Swift in [`Sources/`](Sources) and one
 [`build.sh`](build.sh). There's no Xcode project, no package manager, no dependencies and no binary
 assets: even the app icon is drawn in code ([`DevTools.swift`](Sources/DevTools.swift)). The build
 downloads nothing. It runs only Apple's own `swiftc`, `iconutil`, `codesign` and `hdiutil`.
 
-You need an Apple silicon Mac with macOS 14 or later and Apple's Command Line Tools:
+You need an Apple silicon Mac with macOS 14 or later and Apple's Command Line Tools (a one-time download
+from Apple; after that, building needs no internet):
 
 ```bash
 xcode-select --install
@@ -231,14 +289,26 @@ Get the source (green **Code** button › *Download ZIP*, or `git clone`), then 
 ./build.sh --dmg
 ```
 
-`./build.sh` builds `build/Prism.app`. `--install` copies it to `~/Applications` and opens it.
-`--dmg` makes `build/Prism.dmg`. A copy you build yourself isn't quarantined, so it opens without the
-Gatekeeper step.
-
-Check for yourself that Prism has no network code. This search prints nothing:
+To prove the build doesn't touch the network, run it with macOS's sandbox blocking every connection.
+It builds exactly the same:
 
 ```bash
-grep -rnE "URLSession|NWConnection|CFSocket|CFStream|https?://" Sources
+sandbox-exec -p '(version 1)(allow default)(deny network*)' ./build.sh --install
+```
+
+`./build.sh` builds `build/Prism.app`. `--install` copies it to `~/Applications` and opens it.
+`--dmg` makes `build/Prism.dmg`. A copy you build yourself isn't quarantined, so it opens without the
+Gatekeeper step. (`--release` also signs the DMG for a GitHub release. That needs the release key, which
+only the maintainer has.)
+
+A copy you build yourself checks for updates too, and would install the official release if you clicked
+Install. To keep running only code you've built, turn off **Check for updates** in Options › Updates.
+
+Check for yourself that the update check is Prism's only network code. This search finds one
+`URLSession`, in [`Updater.swift`](Sources/Updater.swift), and nothing else:
+
+```bash
+grep -rnE "URLSession|NWConnection|CFSocket|CFStream|NSURLConnection|socket\(" Sources
 ```
 
 ## Exactly what runs with your password
@@ -307,7 +377,8 @@ Or remove it from Prism's gear page, under **Permissions › Lid-closed helper**
 | **Administrator password** | Installing the one-line rule above. Once. | The first time you turn on **Lid Closed on Battery** |
 | **Automation (System Events)** | A fallback for Dark Mode, used only if macOS ever removes the private call Prism normally uses | Normally never |
 
-No Screen Recording, no Input Monitoring, no Full Disk Access, no Location, no Bluetooth, no network.
+No Screen Recording, no Input Monitoring, no Full Disk Access, no Location, no Bluetooth. The only network
+use is the update check, which you can turn off ([Privacy](#privacy)).
 
 ## How it works
 
@@ -334,6 +405,7 @@ shows as unavailable instead of crashing. This is also why Prism can't be on the
 | Extend / Mirror to iPad | SidecarCore, plus CoreGraphics mirroring (public API) | ✅ connect, extend, mirror, back to extend, disconnect |
 | Link keyboard and mouse | Control Center's switch, through Accessibility; state from Universal Control's own system notifications | ✅ linking. The new state display is awaiting a check |
 | Lid Closed on Battery | `pmset disablesleep`, with the guards above | ✅ running lid-closed on battery with an external display |
+| Updates | GitHub's list of this repository's releases; an Ed25519 signature checked with CryptoKit (SHA-256 fingerprints for 1.0 to 1.2); `hdiutil` opens the disk image read-only, macOS's own code-signature check (SecStaticCode) runs on the app inside, and a short shell script swaps it in once Prism has quit | ✅ in the app on macOS 27: installed from the panel's Update available box, swapped in and restarted into the new version, with the lid closed and the hold kept. Also real installs into a temporary folder: back to 1.2.0 from GitHub, and forward to a signed 1.3.0. A changed byte, another key's signature and an app that isn't the version its release claims are all refused with nothing changed |
 
 **Why Accessibility for Universal Control?** macOS refuses Universal Control requests from any app that
 isn't signed by Apple (its agent answers *missing entitlement*). So Prism opens Control Center, presses the
@@ -343,7 +415,7 @@ same switch you would, and closes it again. You'll see Control Center flash open
 it as well, an app needs an event tap, and macOS only allows one with Accessibility permission. Some
 keyboards send the brightness keys as ordinary key presses (a Magic Keyboard on macOS 27 sends key codes 144
 and 145), so key presses pass through Prism's tap. It reads only each key's code, takes only those two keys
-and passes everything else on at once. Nothing is recorded or stored, and Prism has no network code.
+and passes everything else on at once. Nothing is recorded, stored or sent anywhere.
 
 **Self-tests.** Run these from `~/Applications/Prism.app/Contents/MacOS/Prism`:
 
@@ -359,11 +431,20 @@ and passes everything else on at once. Nothing is recorded or stored, and Prism 
   sees them, and puts the brightness back.
 - `--watch-keys <seconds>` (run with `open`) logs what special keys send, for a keyboard whose brightness
   keys don't work: function, brightness, media and modifier keys by name, anything else only as "ordinary key".
+- `--selftest-updates [path/to/Prism.dmg]` checks version numbers, the release list, the signature and
+  fingerprint checks and the update box, then fetches the real release list and installs into a temporary
+  folder (never over your copy): 1.2.0 from GitHub, a 1.3.0 signed with a test key, and three fakes that
+  must be refused. Given a DMG, it also checks that the DMG is signed with Prism's release key.
 - `--selftest-sidecar` runs the full iPad sequence.
 
 ## Privacy
 
-- **No network code at all.** Prism never connects to anything: no analytics, no update checks, no accounts.
+- **The update check is the only connection Prism makes.** A few seconds after it opens, then every six
+  hours, it asks GitHub for this repository's list of releases (`api.github.com`), and it downloads a release
+  from GitHub only when you install one (or automatic updates are on). It sends nothing about you or your
+  Mac: no analytics, no accounts, no identifiers, no cookies. The only thing it sends is the user agent
+  `Prism/<version>`. GitHub sees your IP address, as any website does.
+- **Turn off Check for updates** (Options › Updates) and Prism never connects to anything.
 - Settings stay in Prism's own preferences on your Mac (`defaults read com.ranbirdhall.prism`).
 - Monitor details are read locally from the EDID. The serial-number field is skipped when decoding.
 - The brightness-key tap reads only each key's code, acts only on the two brightness keys, and never records
@@ -379,6 +460,15 @@ slider.
 
 **My monitor is an Apple Studio Display. Do the keys work?** macOS already dims Apple displays with the
 brightness keys, so Prism leaves those presses to macOS.
+
+**Is it safe to let Prism update itself?** It installs only what's signed with Prism's release key (or,
+for 1.0 to 1.2, matches their published files exactly), so a file swapped on GitHub or along the way is
+refused. The key's private half stays on the maintainer's Mac and isn't in this repository. If you'd rather
+decide yourself, leave automatic updates off and click Install when you want to.
+
+**Does anything happen to my screens while Prism updates?** Prism restarts, which takes a second or two.
+If a monitor uses software dimming, it can flash to full brightness for that moment. The lid-closed hold
+stays on throughout.
 
 **Will a macOS update break it?** Possibly, for the parts built on private frameworks or Control Center's
 layout. Those controls then show as unavailable; everything else keeps working.
