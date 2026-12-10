@@ -20,7 +20,11 @@ struct PrismSettings: Codable, Equatable {
 
     // Brightness keys
     /// When the brightness keys dim monitors Prism controls.
-    var brightnessKeys = KeyControl.lidClosed
+    var brightnessKeys = KeyControl.always
+    /// The keyboard's brightness keys, or two keys of your own.
+    var keySource = KeySource.brightness
+    var upKeyCombo: KeyCombo? = nil
+    var downKeyCombo: KeyCombo? = nil
     /// Presses from off to full brightness.
     var keySteps = 16
     /// Change every monitor at once, rather than the one the pointer is on.
@@ -85,6 +89,12 @@ extension PrismSettings {
         read(.batteryLimit, &batteryLimit); read(.idleSleep, &idleSleep); read(.markLidHold, &markLidHold)
         read(.softwareOnly, &softwareOnly); read(.dimFloor, &dimFloor)
         read(.brightnessKeys, &brightnessKeys); read(.keySteps, &keySteps); read(.keysAllScreens, &keysAllScreens)
+        read(.keySource, &keySource); read(.upKeyCombo, &upKeyCombo); read(.downKeyCombo, &downKeyCombo)
+        // Up to 1.3.0 the keys defaulted to "Lid closed", so the monitor under the pointer didn't respond while the lid
+        // was open. Settings saved before 1.3.1 (they have no keySource) that still hold that old default move to Always.
+        if !c.contains(.keySource) && brightnessKeys == .lidClosed { brightnessKeys = .always }
+        if upKeyCombo?.isAllowed == false { upKeyCombo = nil }
+        if downKeyCombo?.isAllowed == false { downKeyCombo = nil }
         read(.showBrightnessHUD, &showBrightnessHUD); read(.hudPosition, &hudPosition)
         read(.checkForUpdates, &checkForUpdates); read(.showUpdateNotice, &showUpdateNotice); read(.autoInstallUpdates, &autoInstallUpdates)
         read(.icon, &icon); read(.showLevelInMenuBar, &showLevelInMenuBar); read(.shortcut, &shortcut)
@@ -134,6 +144,7 @@ final class HotKey {
     var action: (() -> Void)?
     private var ref: EventHotKeyRef?
     private var handlerInstalled = false
+    static let signature: OSType = 0x5072_736D   // "Prsm"
     /// False when another app already uses the combination.
     private(set) var available = true
 
@@ -143,13 +154,18 @@ final class HotKey {
         guard let combo = shortcut.combo else { return }
         if !handlerInstalled {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                // Only Prism's panel shortcut; the brightness keys have their own handler.
+                var id = EventHotKeyID()
+                GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                                  MemoryLayout<EventHotKeyID>.size, nil, &id)
+                guard id.signature == HotKey.signature else { return OSStatus(eventNotHandledErr) }
                 DispatchQueue.main.async { HotKey.shared.action?() }
                 return noErr
             }, 1, &spec, nil, nil)
             handlerInstalled = true
         }
-        let id = EventHotKeyID(signature: 0x5072_736D, id: 1)   // "Prsm"
+        let id = EventHotKeyID(signature: Self.signature, id: 1)
         let status = RegisterEventHotKey(UInt32(combo.key), UInt32(combo.modifiers), id, GetApplicationEventTarget(), 0, &ref)
         available = status == noErr
     }

@@ -112,6 +112,8 @@ struct EDID: Equatable {
     var gamut: Gamut?
     var hdrPeakNits: Int?
     var hdrFormats: [String] = []
+    /// The kind of port macOS found the monitor on, when the EDID doesn't say (DisplayPort covers USB-C too).
+    var transport: String?
 
     static func == (a: EDID, b: EDID) -> Bool {
         a.manufacturerCode == b.manufacturerCode && a.productCode == b.productCode && a.name == b.name
@@ -215,6 +217,16 @@ struct ScreenDetails: Equatable {
     var connection: String?
     var bitDepth: Int?
     var gamma: Double?
+    /// A monitor (not the Mac's own screen): its card always shows every row, saying when one isn't reported.
+    var isExternal = false
+    /// The monitor's EDID was read, so no HDR listed in it means no HDR.
+    var hdrKnown = false
+
+    /// Bit depth and connection, as far as the monitor says.
+    var signalText: String? {
+        let parts = [bitDepth.map { "\($0)-bit" }, connection].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     var sizeText: String? {
         guard let d = diagonalInches else { return nil }
@@ -244,7 +256,8 @@ enum Identity {
             while case let service = IOIteratorNext(iterator), service != 0 {
                 defer { IOObjectRelease(service) }
                 if let data = IORegistryEntryCreateCFProperty(service, "EDID" as CFString, kCFAllocatorDefault, 0)?
-                    .takeRetainedValue() as? Data, let edid = EDID(data) {
+                    .takeRetainedValue() as? Data, var edid = EDID(data) {
+                    edid.transport = cls.hasSuffix("HDMI") ? "HDMI" : "DisplayPort"
                     result.append(edid)
                 }
             }
@@ -257,6 +270,7 @@ enum Identity {
         let vendor = CGDisplayVendorNumber(id), product = CGDisplayModelNumber(id)
         let edid = edids().first { $0.vendorNumber == vendor && UInt32($0.productCode) == product }
         var d = ScreenDetails(model: edid?.name ?? fallbackName)
+        d.isExternal = true
         if let edid {
             d.maker = Manufacturers.name(edid.manufacturerCode)
             if let w = edid.widthMM, let h = edid.heightMM { d.diagonalInches = (w * w + h * h).squareRoot() / 25.4 }
@@ -269,8 +283,9 @@ enum Identity {
             if !edid.hdrFormats.isEmpty {
                 d.hdr = edid.hdrFormats.joined(separator: ", ") + (edid.hdrPeakNits.map { " · \($0) nits peak" } ?? "")
             }
-            d.connection = edid.interface
+            d.connection = edid.interface ?? edid.transport
             d.bitDepth = edid.bitDepth
+            d.hdrKnown = true
             d.gamma = edid.gamma
         }
         let mm = CGDisplayScreenSize(id)

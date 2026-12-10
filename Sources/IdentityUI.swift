@@ -73,10 +73,13 @@ struct GamutDiagram: View {
 struct SpecLine: View {
     let label: String
     let value: String
+    /// For "Not supported" / "Not reported": lighter, so real values stand out.
+    var dim = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            Text(value).font(.system(size: 12, weight: dim ? .regular : .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(dim ? Color.secondary : Color.primary)
         }
     }
 }
@@ -125,11 +128,13 @@ struct ScreenCard: View {
                 VStack(alignment: .leading, spacing: 7) {
                     if let c = details.coverageText { SpecLine(label: "Colour gamut", value: c) }
                     if let k = kelvin { SpecLine(label: "White point", value: k) }
+                    // A monitor's card always has the same rows, so it looks the same whatever the monitor reports.
                     if let hdr = details.hdr { SpecLine(label: "HDR", value: hdr) }
+                    else if details.isExternal { SpecLine(label: "HDR", value: details.hdrKnown ? "Not supported" : "Not reported", dim: true) }
                     if let made = details.made { SpecLine(label: "Manufactured", value: made) }
-                    if let depth = details.bitDepth {
-                        SpecLine(label: "Signal", value: "\(depth)-bit" + (details.connection.map { " · \($0)" } ?? ""))
-                    }
+                    else if details.isExternal { SpecLine(label: "Manufactured", value: "Not reported", dim: true) }
+                    if let signal = details.signalText { SpecLine(label: "Signal", value: signal) }
+                    else if details.isExternal { SpecLine(label: "Signal", value: "Not reported", dim: true) }
                     if details.gamut == nil {
                         Text("This monitor doesn't report its colours.").font(.system(size: 11)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

@@ -52,7 +52,10 @@ final class Model: ObservableObject {
     var currentVersion = Version.current
 
     /// Prism is watching the brightness keys (Options › Advanced › Brightness Keys).
-    @Published var keysActive = false
+    /// Prism holds the brightness keys right now (the pointer is on a monitor it dims, or the lid is closed).
+    @Published var keysArmed = false
+    /// The keys picked in Settings are already used by another app.
+    @Published var keyConflict = false
     @Published var clamshellEnabled = false
     @Published var clamshellStatus: ClamshellKeeper.Status = .off
     @Published var clamshellMessage: String?
@@ -162,7 +165,8 @@ final class Model: ObservableObject {
         let pads = Sidecar.shared.devices()
         if pads != iPads { iPads = pads }
         setIfChanged(\.accessibilityTrusted, KeyboardMouseLink.isTrusted)
-        setIfChanged(\.keysActive, BrightnessKeys.shared.isRunning)
+        setIfChanged(\.keysArmed, BrightnessKeys.shared.isArmed)
+        setIfChanged(\.keyConflict, BrightnessKeys.shared.conflict)
 
         setIfChanged(\.clamshellEnabled, ClamshellKeeper.shared.enabled)
         setIfChanged(\.clamshellStatus, ClamshellKeeper.shared.status)

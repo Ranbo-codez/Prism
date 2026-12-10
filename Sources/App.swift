@@ -61,7 +61,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UniversalControlStatus.shared.start()
         model.refreshDisplays()
         ClamshellKeeper.shared.start()
-        BrightnessKeys.shared.setEnabled(PrismSettings.current.brightnessKeys != .off)
+        // Put back any of macOS's brightness shortcuts a previous run paused and couldn't switch on again.
+        SystemBrightnessShortcuts.resume()
+        configureKeys()
+        // build.sh --install and the updater end Prism with SIGTERM / exit(): let go of the keys first.
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { BrightnessKeys.shared.disarm(); exit(0) }
+        term.resume()
+        termSource = term
         applyMenuBar()
 
         CGDisplayRegisterReconfigurationCallback({ _, flags, info in
@@ -117,7 +125,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var termSource: DispatchSourceSignal?
+
+    private func configureKeys() {
+        let s = model.settings
+        BrightnessKeys.shared.configure(enabled: s.brightnessKeys != .off, source: s.keySource, up: s.upKeyCombo, down: s.downKeyCombo)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        BrightnessKeys.shared.disarm()
         ClamshellKeeper.shared.releaseForQuit()
         ExternalBrightness.shared.restoreProfilesForQuit()
         CGDisplayRestoreColorSyncSettings()
@@ -128,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let work = DispatchWorkItem { [weak self] in
             self?.model.refreshDisplays()
             ClamshellKeeper.shared.evaluate()
+            BrightnessKeys.shared.update()
         }
         pendingReconfigure = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
@@ -203,7 +220,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if old.dimFloor != new.dimFloor { ExternalBrightness.shared.setDimFloor(new.dimFloor) }
         if new.checkForUpdates && !old.checkForUpdates { Updater.shared.check() }
-        if old.brightnessKeys != new.brightnessKeys { BrightnessKeys.shared.setEnabled(new.brightnessKeys != .off) }
+        if old.brightnessKeys != new.brightnessKeys || old.keySource != new.keySource
+            || old.upKeyCombo != new.upKeyCombo || old.downKeyCombo != new.downKeyCombo { configureKeys() }
+        else if old.keysAllScreens != new.keysAllScreens { BrightnessKeys.shared.update() }
         if !new.showBrightnessHUD { BrightnessHUD.shared.hide() }
         if old.softwareOnly != new.softwareOnly {
             ExternalBrightness.shared.reprobe()

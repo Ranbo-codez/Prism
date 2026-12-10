@@ -390,7 +390,7 @@ final class Updater {
         if relaunch {
             phase = .restarting
             // Quit the way a reinstall does: without releasing the lid-closed hold, which the new copy picks up.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { exit(0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { BrightnessKeys.shared.disarm(); exit(0) }
         } else {
             p.waitUntilExit()
             working = nil

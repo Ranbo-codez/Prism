@@ -2,6 +2,7 @@ import ColorSync
 import CryptoKit
 import IOKit.hid
 import AppKit
+import Carbon
 import SwiftUI
 
 /// Command-line helpers used while developing and testing Prism.
@@ -11,8 +12,16 @@ import SwiftUI
 ///   Prism --ax-dump [file]    dumps Control Center's Display panel (needs Accessibility)
 ///   Prism --icon dir.iconset  renders the app icon
 enum DevTools {
+    /// Waits while the app keeps working: timers, and events such as hot keys, which only arrive through the app's
+    /// own event loop.
     static func spin(_ seconds: Double) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        let app = NSApplication.shared
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            // Timers run at full speed here; then any waiting events (hot keys among them) are handled.
+            RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.005)))
+            while let e = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) { app.sendEvent(e) }
+        }
     }
 
     static func report() {
@@ -192,14 +201,41 @@ enum DevTools {
 
         func decode(_ json: String) -> PrismSettings? { try? JSONDecoder().decode(PrismSettings.self, from: Data(json.utf8)) }
         let old = decode(#"{"batteryLimit":30}"#)
-        check(old?.brightnessKeys == .lidClosed && old?.keySteps == 16 && old?.showBrightnessHUD == true && old?.hudPosition == .topCenter,
-              "Settings saved by Prism 1.1 get the brightness-key defaults")
-        let odd = decode(#"{"brightnessKeys":"sometimes","keySteps":7,"hudPosition":"left"}"#)
-        check(odd?.brightnessKeys == .lidClosed && odd?.keySteps == 16 && odd?.hudPosition == .topCenter, "Unknown stored values fall back to defaults")
+        check(old?.brightnessKeys == .always && old?.keySource == .brightness && old?.keySteps == 16 && old?.showBrightnessHUD == true
+              && old?.hudPosition == .topCenter, "Settings saved by Prism 1.1 get the brightness-key defaults (Always, the brightness keys)")
+        check(decode(#"{"brightnessKeys":"lidClosed"}"#)?.brightnessKeys == .always,
+              "Settings from 1.2 to 1.3.0 with the old default, Lid closed, move to Always")
+        check(decode(#"{"brightnessKeys":"lidClosed","keySource":"brightness"}"#)?.brightnessKeys == .lidClosed,
+              "Lid closed chosen in 1.3.1 or later stays Lid closed")
+        check(decode(#"{"brightnessKeys":"off"}"#)?.brightnessKeys == .off, "Off stays off")
+        let odd = decode(#"{"brightnessKeys":"sometimes","keySteps":7,"hudPosition":"left","keySource":"telepathy"}"#)
+        check(odd?.brightnessKeys == .always && odd?.keySteps == 16 && odd?.hudPosition == .topCenter && odd?.keySource == .brightness,
+              "Unknown stored values fall back to defaults")
+        let plain = decode(#"{"keySource":"custom","upKeyCombo":{"key":0,"modifiers":0,"label":"A"},"downKeyCombo":{"key":125,"modifiers":6144,"label":"⌃⌥↓"}}"#)
+        check(plain?.upKeyCombo == nil && plain?.downKeyCombo == KeyRecorder.suggestedDown, "A stored key that would block typing (A on its own) is dropped")
+
+        func combo(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ chars: String) -> KeyCombo? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code).map(KeyCombo.init(event:))
+        }
+        func sys(_ code: Int, _ state: Int, subtype: Int16 = 8) -> CGEvent? {
+            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                               subtype: subtype, data1: (code << 16) | (state << 8), data2: -1)?.cgEvent
+        }
+        let bd = sys(3, 0xA).flatMap(BrightnessKeys.specialBrightnessKey), bu = sys(2, 0xB).flatMap(BrightnessKeys.specialBrightnessKey)
+        check(bd?.up == false && bd?.keyDown == true && bu?.up == true && bu?.keyDown == false, "Special keys: brightness down and up are recognised, going down and coming up")
+        check(sys(0, 0xA).flatMap(BrightnessKeys.specialBrightnessKey) == nil && sys(7, 0xA).flatMap(BrightnessKeys.specialBrightnessKey) == nil
+              && sys(16, 0xA).flatMap(BrightnessKeys.specialBrightnessKey) == nil, "Volume, mute and play aren't (they always go straight on)")
+        check(sys(3, 0xA, subtype: 7).flatMap(BrightnessKeys.specialBrightnessKey) == nil, "Nor is anything that isn't a special key")
+        check(combo(126, [.control, .option], "") == KeyRecorder.suggestedUp, "⌃⌥↑ is recorded as key 126 with ⌃⌥")
+        check(combo(107, [], "")?.label == "F14" && combo(107, [], "")?.isAllowed == true, "F14 on its own is allowed")
+        check(combo(0, [], "a")?.isAllowed == false && combo(0, [.shift], "a")?.isAllowed == false, "A letter alone, or with only ⇧, isn't (it would stop typing)")
+        check(combo(0, [.command, .shift], "a")?.label == "⇧⌘A" && combo(0, [.command, .shift], "a")?.isAllowed == true, "⇧⌘A is allowed and shown as ⇧⌘A")
         check(decode(#"{"hudPosition":"bottomRight"}"#)?.hudPosition == .bottomRight && decode(#"{"hudPosition":"center"}"#)?.hudPosition == .center,
               "Every bar position is stored by name")
         var s = PrismSettings.defaults
-        s.brightnessKeys = .always; s.keySteps = 32; s.keysAllScreens = true; s.hudPosition = .bottomCenter
+        s.brightnessKeys = .lidClosed; s.keySteps = 32; s.keysAllScreens = true; s.hudPosition = .bottomCenter
+        s.keySource = .custom; s.upKeyCombo = KeyRecorder.suggestedUp; s.downKeyCombo = KeyRecorder.suggestedDown
         let round = (try? JSONEncoder().encode(s)).flatMap { try? JSONDecoder().decode(PrismSettings.self, from: $0) }
         check(round == s, "Brightness-key settings survive saving and loading")
 
@@ -250,143 +286,257 @@ enum DevTools {
         }
 
         live: do {
-            guard AXIsProcessTrusted() else { print("SKIP  live keys: this copy of Prism isn't allowed to use Accessibility"); break live }
             let model = Model()
             model.refreshDisplays()
             spin(3)   // let the monitor's DDC check finish
             var settings = PrismSettings.defaults
-            settings.brightnessKeys = .always
             let keys = BrightnessKeys.shared
             keys.decide = { BrightnessKeys.targets(model: model, settings: settings) }
-            var presses: [(Bool, [CGDirectDisplayID])] = []
+            var presses: [(up: Bool, fine: Bool)] = []
             keys.onPress = { up, fine, targets in
-                presses.append((up, targets))
+                presses.append((up, fine))
                 BrightnessKeys.respond(up: up, fine: fine, targets: targets, model: model, settings: settings)
             }
-            keys.setEnabled(true)
-            check(keys.isRunning, "The brightness-key tap starts")
             guard let target = BrightnessKeys.targets(model: model, settings: settings)?.first else {
-                print("SKIP  live keys: no monitor Prism dims is under the pointer"); keys.setEnabled(false); break live
+                print("SKIP  live keys: put the pointer on a monitor Prism dims, then run this again"); break live
             }
-            // A second tap behind Prism's (changing nothing) sees only what Prism lets through to macOS.
-            var leaked = 0
-            let watcher = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
-                                            eventsOfInterest: BrightnessKeys.eventMask,
-                                            callback: { _, type, event, info in
-                if let info, BrightnessKeys.brightnessKey(type, event) != nil { info.assumingMemoryBound(to: Int.self).pointee += 1 }
-                return Unmanaged.passUnretained(event)
-            }, userInfo: &leaked)
-            if let watcher {
-                CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, watcher, 0), .commonModes)
-                CGEvent.tapEnable(tap: watcher, enable: true)
+            let shortcuts = SystemBrightnessShortcuts.ids
+            check(SystemBrightnessShortcuts.available && SystemBrightnessShortcuts.ids(for: [144, 145]).count == 4,
+                  "macOS's own brightness shortcuts are found (\(shortcuts))")
+            let usesF14 = SystemBrightnessShortcuts.macOSUses(107)
+            print("INFO  macOS \(usesF14 ? "uses" : "doesn't use") F14 / F15 for brightness here")
+            let wereOn = shortcuts.map(SystemBrightnessShortcuts.enabled)
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &n)
+            let builtIn = ids.prefix(Int(n)).first { CGDisplayIsBuiltin($0) != 0 }
+            let lidOpen = BrightnessKeys.builtInActive()
+            let macBefore = builtIn.flatMap { BuiltInBrightness.get($0) }
+            func macLevel() -> Double? { builtIn.flatMap { BuiltInBrightness.get($0) } }
+            func restoreMac() { if let builtIn, let macBefore { BuiltInBrightness.set(builtIn, macBefore); spin(0.3) } }
+
+            keys.configure(enabled: true, source: .brightness, up: nil, down: nil)
+            check(keys.isArmed, "With the pointer on a monitor, Prism takes the two brightness keys")
+            check(shortcuts.allSatisfy { !SystemBrightnessShortcuts.enabled($0) }, "…and pauses macOS's own brightness shortcuts meanwhile")
+            func ownTaps() -> [CGEventTapInformation] {
+                var count: UInt32 = 0
+                CGGetEventTapList(0, nil, &count)
+                var taps = [CGEventTapInformation](repeating: CGEventTapInformation(), count: Int(count))
+                CGGetEventTapList(count, &taps, &count)
+                return taps.prefix(Int(count)).filter { $0.tappingProcess == getpid() }
             }
-            func press(_ code: Int) {
-                for down in [true, false] {
-                    let flags = down ? 0xA00 : 0xB00
-                    let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
-                                               timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | flags, data2: -1)
-                    e?.cgEvent?.post(tap: .cghidEventTap)
-                }
-                spin(0.5)
+            let trusted = AXIsProcessTrusted()
+            if trusted {
+                let mine = ownTaps()
+                check(keys.isWatchingSpecialKeys && mine.count == 1 && mine.allSatisfy { $0.eventsOfInterest == BrightnessKeys.specialKeysMask },
+                      "Prism's one event tap asks only for special keys (brightness, volume, media), never key presses")
+            } else {
+                print("SKIP  special keys: this copy of Prism doesn't have Accessibility")
             }
-            /// The form a Magic Keyboard sends on macOS 27: key presses with codes 144 / 145 and the fn flag.
-            func postKey(_ key: Int64) {
-                for down in [true, false] {
-                    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down)
-                    e?.flags = .maskSecondaryFn
-                    e?.post(tap: .cghidEventTap)
-                }
+
+            let src = CGEventSource(stateID: .hidSystemState)
+            func post(_ key: CGKeyCode, _ flags: CGEventFlags, down: Bool) {
+                let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down)
+                e?.flags = flags
+                e?.post(tap: .cghidEventTap)
             }
-            func pressKey(_ key: Int64) { postKey(key); spin(0.5) }
-            let before = ExternalBrightness.shared.value(target)
-            let taken = keys.taken
-            press(BrightnessKeys.downCode)
-            let afterDown = ExternalBrightness.shared.value(target)
-            check(keys.taken == taken + 1 && presses.count == 1 && presses.first?.0 == false, "A brightness-down press reaches Prism once")
-            check(abs(afterDown - BrightnessKeys.step(from: before, up: false, steps: 16, fine: false)) < 0.0001,
-                  String(format: "The monitor under the pointer steps down (%.0f%% → %.0f%%)", before * 100, afterDown * 100))
+            func tap(_ key: CGKeyCode, _ flags: CGEventFlags = .maskSecondaryFn) { post(key, flags, down: true); post(key, flags, down: false) }
+            func level() -> Double { ExternalBrightness.shared.value(target) }
+            func next(_ v: Double, up: Bool, fine: Bool = false) -> Double { BrightnessKeys.step(from: v, up: up, steps: 16, fine: fine) }
+
+            let before = level()
+            tap(145); spin(0.6)
+            let afterDown = level()
+            check(presses.count == 1 && presses.first?.up == false && abs(afterDown - next(before, up: false)) < 0.0001,
+                  String(format: "Brightness down (key code 145, as a Magic Keyboard sends it) steps the monitor down (%.0f%% → %.0f%%)", before * 100, afterDown * 100))
+            if lidOpen, let m = macLevel(), let macBefore {
+                check(abs(m - macBefore) < 0.001, "With the lid open, the Mac's own screen doesn't dim along with it")
+                if abs(m - macBefore) >= 0.001 { restoreMac() }
+            }
             let screen = NSScreen.screens.first { BrightnessKeys.screenID($0) == target }
             check(BrightnessHUD.shared.isVisible && screen.map { $0.frame.contains(BrightnessHUD.shared.frame ?? .zero) } == true,
                   "The brightness bar shows on that monitor")
             if let screen, let f = BrightnessHUD.shared.frame {
-                check(abs(f.midX - screen.visibleFrame.midX) < 1 && f.maxY > screen.visibleFrame.midY, "…at the top centre, where it now appears by default")
+                check(abs(f.midX - screen.visibleFrame.midX) < 1 && f.maxY > screen.visibleFrame.midY, "…at the top centre")
             }
             check(abs(BrightnessHUD.shared.level - afterDown) < 0.0001, "The bar's fill ends at the new level")
-            press(BrightnessKeys.upCode)
-            check(presses.count == 2 && presses.last?.0 == true, "A brightness-up press reaches Prism")
-            check(abs(ExternalBrightness.shared.value(target) - BrightnessKeys.step(from: afterDown, up: true, steps: 16, fine: false)) < 0.0001,
-                  "…and steps it back up")
-            let level = ExternalBrightness.shared.value(target)
-            pressKey(BrightnessKeys.downKey)
-            let keyDown = ExternalBrightness.shared.value(target)
-            check(presses.count == 3 && presses.last?.0 == false && abs(keyDown - BrightnessKeys.step(from: level, up: false, steps: 16, fine: false)) < 0.0001,
-                  String(format: "Brightness down sent as key code 145, as a Magic Keyboard does, steps it down (%.0f%% → %.0f%%)", level * 100, keyDown * 100))
-            pressKey(BrightnessKeys.upKey)
-            check(presses.count == 4 && presses.last?.0 == true && abs(ExternalBrightness.shared.value(target) - BrightnessKeys.step(from: keyDown, up: true, steps: 16, fine: false)) < 0.0001,
-                  "Brightness up sent as key code 144 steps it back up")
-            // Smoothness on the real monitor: in-between levels while it glides, and quick presses add up exactly.
-            let start = ExternalBrightness.shared.value(target)
-            postKey(BrightnessKeys.downKey)
-            spin(0.06)
-            let midway = ExternalBrightness.shared.value(target)
-            let oneDown = BrightnessKeys.step(from: start, up: false, steps: 16, fine: false)
-            check(midway < start && midway > oneDown, String(format: "The monitor glides between steps (%.1f%% partway from %.1f%% to %.1f%%)", midway * 100, start * 100, oneDown * 100))
-            postKey(BrightnessKeys.downKey); postKey(BrightnessKeys.downKey)
-            spin(0.7)
+            tap(144); spin(0.6)
+            check(presses.count == 2 && presses.last?.up == true && abs(level() - next(afterDown, up: true)) < 0.0001,
+                  "Brightness up (key code 144) steps it back up")
+            let f0 = level()
+            tap(145, [.maskSecondaryFn, .maskAlternate, .maskShift]); spin(0.6)
+            check(presses.last?.fine == true && abs(level() - next(f0, up: false, fine: true)) < 0.0001, "⌥⇧ with the key moves a quarter step")
+            tap(144, [.maskSecondaryFn, .maskAlternate, .maskShift]); spin(0.6)
+            check(abs(level() - f0) < 0.0001, "…and back")
+
+            // F14 / F15: how many PC keyboards change brightness on a Mac (Scroll Lock and Pause).
+            if usesF14 {
+                let g0 = level()
+                tap(107); spin(0.6)
+                let g1 = level()
+                check(abs(g1 - next(g0, up: false)) < 0.0001, String(format: "F14 steps the monitor down (%.0f%% → %.0f%%)", g0 * 100, g1 * 100))
+                if lidOpen, let m = macLevel(), let macBefore {
+                    check(abs(m - macBefore) < 0.001, String(format: "…and the Mac's own screen doesn't dim along with it (%.3f → %.3f)", macBefore, m))
+                    restoreMac()
+                }
+                tap(113); spin(0.6)
+                check(abs(level() - g0) < 0.0001, "F15 brightens it again")
+                tap(107, [.maskSecondaryFn, .maskAlternate, .maskShift]); spin(0.6)
+                check(abs(level() - next(g0, up: false, fine: true)) < 0.0001, "⌥⇧ F14 moves a quarter step")
+                tap(113, [.maskSecondaryFn, .maskAlternate, .maskShift]); spin(0.6)
+                check(abs(level() - g0) < 0.0001, "…and back")
+            }
+
+            // Smooth: in-between levels while it glides, and quick presses add up exactly.
+            let start = level()
+            tap(145); spin(0.06)
+            let midway = level()
+            check(midway < start && midway > next(start, up: false),
+                  String(format: "The monitor glides between steps (%.1f%% partway from %.1f%% to %.1f%%)", midway * 100, start * 100, next(start, up: false) * 100))
+            tap(145); tap(145); spin(0.7)
             var expected = start
-            for _ in 0..<3 { expected = BrightnessKeys.step(from: expected, up: false, steps: 16, fine: false) }
-            check(abs(ExternalBrightness.shared.value(target) - expected) < 0.0001,
-                  String(format: "Three quick presses land exactly three steps down (%.0f%% → %.0f%%)", start * 100, expected * 100))
+            for _ in 0..<3 { expected = next(expected, up: false) }
+            check(abs(level() - expected) < 0.0001, String(format: "Three quick presses land exactly three steps down (%.0f%% → %.0f%%)", start * 100, expected * 100))
             check(abs(BrightnessHUD.shared.level - expected) < 0.0001, "…and the bar follows the monitor to the same level")
-            for _ in 0..<3 { postKey(BrightnessKeys.upKey) }
+            for _ in 0..<3 { tap(144) }
             spin(0.7)
-            check(abs(ExternalBrightness.shared.value(target) - start) < 0.0001, "Three quick presses back up return it exactly")
-            if watcher != nil { check(leaked == 0, "macOS never saw the presses Prism took (\(leaked) got through)") }
-            else { print("SKIP  couldn't watch what reaches macOS") }
+            check(abs(level() - start) < 0.0001, "Three quick presses back up return it exactly")
+
+            // Special keys: how many keyboards send brightness, like volume and media keys.
+            func special(up: Bool, _ mods: NSEvent.ModifierFlags = [], down: Bool) {
+                let state = down ? 0xA00 : 0xB00
+                let code = up ? BrightnessKeys.upCode : BrightnessKeys.downCode
+                let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state)).union(mods),
+                                           timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | state, data2: -1)
+                e?.cgEvent?.post(tap: .cghidEventTap)
+            }
+            func specialPress(up: Bool, _ mods: NSEvent.ModifierFlags = []) { special(up: up, mods, down: true); special(up: up, mods, down: false) }
+            if trusted {
+                let s0 = level(), ps = presses.count
+                specialPress(up: false); spin(0.6)
+                let s1 = level()
+                check(presses.count == ps + 1 && abs(s1 - next(s0, up: false)) < 0.0001,
+                      String(format: "Brightness down as a special key (how many keyboards send it) steps the monitor down (%.0f%% → %.0f%%)", s0 * 100, s1 * 100))
+                if lidOpen, let m = macLevel(), let macBefore {
+                    check(abs(m - macBefore) < 0.001, String(format: "…and the Mac's own screen doesn't dim along with it (%.3f → %.3f)", macBefore, m))
+                    restoreMac()
+                }
+                specialPress(up: true); spin(0.6)
+                check(abs(level() - s0) < 0.0001, "Brightness up as a special key brightens it again")
+                specialPress(up: false, [.option, .shift]); spin(0.6)
+                check(abs(level() - next(s0, up: false, fine: true)) < 0.0001, "⌥⇧ with a special key moves a quarter step")
+                specialPress(up: true, [.option, .shift]); spin(0.6)
+                check(abs(level() - s0) < 0.0001, "…and back")
+            }
+
+            // Holding a key repeats it; letting go stops it.
+            let h0 = level(), p0 = presses.count
+            post(145, .maskSecondaryFn, down: true); spin(1.3)
+            post(145, .maskSecondaryFn, down: false); spin(0.5)
+            let held = level(), heldPresses = presses.count - p0
+            spin(0.5)
+            check(heldPresses >= 4 && held < h0, "Holding brightness down keeps stepping (\(heldPresses) steps in 1.3 s)")
+            check(abs(level() - held) < 0.0001, "Letting go stops it")
+            model.setExternalBrightness(target, h0); spin(0.3)
             spin(BrightnessHUD.visibleFor + 0.6)
             check(!BrightnessHUD.shared.isVisible, "The bar fades away by itself")
 
-            // Off: the keys go straight to macOS. Only tried with the lid closed, where macOS has no screen of its own to dim.
-            if !BrightnessKeys.builtInActive(), watcher != nil {
-                settings.brightnessKeys = .off
-                let seen = leaked
-                let pressesBefore = presses.count
-                press(BrightnessKeys.downCode); press(BrightnessKeys.upCode)
-                pressKey(BrightnessKeys.downKey); pressKey(BrightnessKeys.upKey)
-                check(leaked == seen + 8 && presses.count == pressesBefore, "With the keys off, presses of both kinds go on to macOS untouched (\(leaked - seen) of 8 seen)")
+            // When a press isn't for a monitor (here: Lid closed mode with the lid open), Prism lets go of the keys.
+            if lidOpen, let macBefore {
+                settings.brightnessKeys = .lidClosed
+                keys.update()
+                check(!keys.isArmed && shortcuts.allSatisfy(SystemBrightnessShortcuts.enabled) && ownTaps().isEmpty,
+                      "When the keys aren't for a monitor, Prism lets go, has no event tap, and macOS's brightness shortcuts are back on")
+                let p1 = presses.count
+                tap(145); spin(0.8)
+                let m1 = macLevel() ?? macBefore
+                check(presses.count == p1 && m1 < macBefore - 0.001,
+                      String(format: "…so a press goes to macOS, which dims the Mac's own screen as usual (Prism took %d; Mac %.3f → %.3f)", presses.count - p1, macBefore, m1))
+                restoreMac()
+                if trusted {
+                    let p2 = presses.count
+                    specialPress(up: false); spin(0.8)
+                    let m2 = macLevel() ?? macBefore
+                    check(presses.count == p2 && m2 < macBefore - 0.001,
+                          String(format: "…and so does a special-key press (Prism took %d; Mac %.3f → %.3f)", presses.count - p2, macBefore, m2))
+                    restoreMac()
+                }
+                settings.brightnessKeys = .always
             }
-            keys.setEnabled(false)
-            check(!keys.isRunning, "The tap stops when the setting is off")
+
+            // Your own two keys.
+            keys.configure(enabled: true, source: .custom, up: KeyRecorder.suggestedUp, down: KeyRecorder.suggestedDown)
+            check(keys.isArmed && shortcuts.allSatisfy(SystemBrightnessShortcuts.enabled) && ownTaps().isEmpty,
+                  "With your own keys, Prism takes ⌃⌥↑ and ⌃⌥↓, has no event tap, and leaves macOS's brightness keys alone")
+            let c0 = level()
+            // Arrow keys always arrive with the fn and keypad flags, as a real keyboard sends them.
+            let arrows: CGEventFlags = [.maskControl, .maskAlternate, .maskSecondaryFn, .maskNumericPad]
+            tap(125, arrows); spin(0.6)
+            check(abs(level() - next(c0, up: false)) < 0.0001, "⌃⌥↓ dims the monitor")
+            tap(126, arrows); spin(0.6)
+            check(abs(level() - c0) < 0.0001, "⌃⌥↑ brightens it again")
+            let p2 = presses.count
+            tap(145); spin(0.6)
+            check(presses.count == p2, "The brightness keys now go to macOS, not Prism")
+            restoreMac()
+
+            var blocker: EventHotKeyRef?
+            let blocked = RegisterEventHotKey(111, UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x5465_7374, id: 1),
+                                              GetApplicationEventTarget(), 0, &blocker) == noErr
+            keys.configure(enabled: true, source: .custom, up: KeyCombo(key: 111, modifiers: UInt32(controlKey | optionKey), label: "⌃⌥F12"),
+                           down: KeyRecorder.suggestedDown)
+            if blocked {
+                check(keys.conflict && !keys.isArmed, "Keys something else already uses are reported, and Prism takes neither")
+            } else {
+                print("SKIP  couldn't hold a key to test a clash")
+            }
+            if let blocker { UnregisterEventHotKey(blocker) }
+
+            keys.configure(enabled: false, source: .brightness, up: nil, down: nil)
+            check(!keys.isArmed && shortcuts.map(SystemBrightnessShortcuts.enabled) == wereOn
+                  && UserDefaults.standard.object(forKey: SystemBrightnessShortcuts.pausedKey) == nil,
+                  "Turning the keys off lets go and leaves macOS's shortcuts exactly as they were")
             model.setExternalBrightness(target, before)
             spin(0.6)
-            check(abs(ExternalBrightness.shared.value(target) - before) < 0.0001, String(format: "Brightness put back to %.0f%%", before * 100))
+            check(abs(level() - before) < 0.0001, String(format: "Brightness put back to %.0f%%", before * 100))
+            if let builtIn, let macBefore { check(abs((BuiltInBrightness.get(builtIn) ?? -1) - macBefore) < 0.002, "The Mac's own screen is as it was") }
         }
         print(failures == 0 ? "All brightness-key checks passed" : "\(failures) check(s) failed")
     }
 
-    /// Sends one simulated brightness key (down and up), as a keyboard would. Run with `open` so Prism's own
-    /// Accessibility permission applies.
-    static func postBrightness(up: Bool) {
-        let code = up ? BrightnessKeys.upCode : BrightnessKeys.downCode
+    /// Sends one simulated brightness key (down and up): key code 144 or 145 with fn (a Magic Keyboard on macOS 27),
+    /// or with `special`, a special-key event like volume and media keys (how many keyboards send it).
+    /// Run with `open` so Prism's own permission to send key presses applies.
+    static func postBrightness(up: Bool, special: Bool = false) {
         for down in [true, false] {
-            let flags = down ? 0xA00 : 0xB00
-            let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
-                                       timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | flags, data2: -1)
-            e?.cgEvent?.post(tap: .cghidEventTap)
+            if special {
+                let state = down ? 0xA00 : 0xB00
+                let code = up ? BrightnessKeys.upCode : BrightnessKeys.downCode
+                NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state)),
+                                   timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | state, data2: -1)?
+                    .cgEvent?.post(tap: .cghidEventTap)
+            } else {
+                let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                                virtualKey: CGKeyCode(up ? BrightnessKeys.upKey : BrightnessKeys.downKey), keyDown: down)
+                e?.flags = .maskSecondaryFn
+                e?.post(tap: .cghidEventTap)
+            }
         }
-        print("Posted brightness \(up ? "up" : "down") (trusted: \(AXIsProcessTrusted()))")
+        print("Posted brightness \(up ? "up" : "down")\(special ? " as a special key" : "") (trusted: \(AXIsProcessTrusted()))")
     }
 
     /// For diagnosing keys that don't reach Prism: logs what special keys send, at the HID level and the session
     /// level, for `seconds`. Ordinary typing is never logged: letters, digits and punctuation show only as
     /// "ordinary key". Run with `open` so Prism's own Accessibility permission applies.
-    static func watchKeys(seconds: Double) {
+    /// With `hotKeys`, also does what Prism does when it holds the brightness keys (registers them and pauses
+    /// macOS's own shortcuts), logs every press that reaches those hot keys and every change to the Mac's own
+    /// screen brightness, and puts everything back at the end. Stop Prism first, so the two don't compete.
+    static func watchKeys(seconds: Double, hotKeys: Bool = false) {
         func out(_ line: String) {
             let stamp = String(format: "%.2f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))
             FileHandle.standardOutput.write(Data("\(stamp) \(line)\n".utf8))
         }
         out("watching for \(Int(seconds)) s; trusted: \(AXIsProcessTrusted())")
-        let mask = (CGEventMask(1) << CGEventMask(BrightnessKeys.systemDefined)) | (CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue))
+        let mask = (CGEventMask(1) << CGEventMask(14)) | (CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue))
             | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue)) | (CGEventMask(1) << CGEventMask(CGEventType.flagsChanged.rawValue))
         for (level, where_) in [(CGEventTapLocation.cghidEventTap, "hid"), (.cgSessionEventTap, "session")] {
             let label = UnsafeMutablePointer<Int>.allocate(capacity: 1)
@@ -401,12 +551,14 @@ enum DevTools {
                     let code = event.getIntegerValueField(.keyboardEventKeycode)
                     let name = DevTools.keyNames[code].map { "\($0) [keycode \(code)]" } ?? "ordinary key"
                     let rep = event.getIntegerValueField(.keyboardEventAutorepeat) == 1 ? " repeat" : ""
-                    line = "\(place) \(type == .keyDown ? "keyDown" : "keyUp  ") \(name)\(fn)\(rep)"
+                    let kb = event.getIntegerValueField(.keyboardEventKeyboardType)
+                    let flags = code == 144 || code == 145 ? " flags=0x\(String(event.flags.rawValue, radix: 16))" : ""
+                    line = "\(place) \(type == .keyDown ? "keyDown" : "keyUp  ") \(name)\(fn)\(rep) keyboard-type=\(kb)\(flags)"
                 case .flagsChanged:
                     let code = event.getIntegerValueField(.keyboardEventKeycode)
                     line = "\(place) modifier \(DevTools.keyNames[code] ?? "keycode \(code)") flags=0x\(String(event.flags.rawValue, radix: 16))"
                 default:
-                    if type.rawValue == BrightnessKeys.systemDefined, let ns = NSEvent(cgEvent: event) {
+                    if type.rawValue == 14, let ns = NSEvent(cgEvent: event) {
                         if ns.subtype.rawValue == 7 { break }   // mouse buttons
                         let code = (ns.data1 & 0xFFFF_0000) >> 16, state = (ns.data1 & 0xFF00) >> 8
                         line = "\(place) system-defined subtype=\(ns.subtype.rawValue) code=\(code) state=0x\(String(state, radix: 16)) data1=0x\(String(ns.data1, radix: 16)) data2=\(ns.data2)\(fn)"
@@ -441,11 +593,53 @@ enum DevTools {
             known = now
         }
         RunLoop.main.add(poll, forMode: .common)
+        var refs: [EventHotKeyRef] = []
+        var macPoll: Timer?
+        if hotKeys {
+            var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))]
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                var id = EventHotKeyID()
+                GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                                  MemoryLayout<EventHotKeyID>.size, nil, &id)
+                let names = ["up", "down", "up ⌥⇧", "down ⌥⇧"]
+                let stamp = String(format: "%.2f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))
+                FileHandle.standardOutput.write(Data("\(stamp) HOT KEY reached Prism: \(id.id < 4 ? names[Int(id.id)] : "?")\n".utf8))
+                return noErr
+            }, 1, &specs, nil, nil)
+            let fine = UInt32(optionKey | shiftKey)
+            for (i, (key, mods)) in [(UInt32(144), UInt32(0)), (145, 0), (144, fine), (145, fine)].enumerated() {
+                var ref: EventHotKeyRef?
+                let st = RegisterEventHotKey(key, mods, EventHotKeyID(signature: 0x4469_6167, id: UInt32(i)), GetApplicationEventTarget(), 0, &ref)
+                if let ref { refs.append(ref) }
+                out("registered hot key \(key) mods \(mods): \(st)")
+            }
+            SystemBrightnessShortcuts.pause(keys: [144, 145])
+            out("paused macOS shortcuts \(SystemBrightnessShortcuts.ids): now \(SystemBrightnessShortcuts.ids.map(SystemBrightnessShortcuts.enabled))")
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &n)
+            if let mac = ids.prefix(Int(n)).first(where: { CGDisplayIsBuiltin($0) != 0 }) {
+                var last = BuiltInBrightness.get(mac)
+                out("Mac screen brightness: \(last.map { String(format: "%.3f", $0) } ?? "n/a")")
+                let t = Timer(timeInterval: 0.05, repeats: true) { _ in
+                    let now = BuiltInBrightness.get(mac)
+                    if let a = last, let b = now, abs(a - b) > 0.0005 { out(String(format: "Mac screen brightness changed %.3f → %.3f", a, b)) }
+                    last = now
+                }
+                RunLoop.main.add(t, forMode: .common)
+                macPoll = t
+            }
+        }
         // Raw keyboard reports need Input Monitoring. Only report whether Prism has it; never ask for it here.
         let access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
         out("Input Monitoring for Prism: \(access == kIOHIDAccessTypeGranted ? "granted" : access == kIOHIDAccessTypeDenied ? "denied" : "not asked")")
         spin(seconds)
         poll.invalidate()
+        macPoll?.invalidate()
+        if hotKeys {
+            for r in refs { UnregisterEventHotKey(r) }
+            SystemBrightnessShortcuts.resume()
+            out("put back macOS shortcuts: \(SystemBrightnessShortcuts.ids.map(SystemBrightnessShortcuts.enabled))")
+        }
         out("done")
     }
 
@@ -639,6 +833,23 @@ enum DevTools {
             u.useForTesting(feed: ReleaseFeed.api, key: UpdateTrust.releaseKey)
         }
         print(failures == 0 ? "All update checks passed" : "\(failures) check(s) failed")
+    }
+
+    /// Draws each connected monitor's card, as the panel shows it, to PNGs in `dir` (for checking layouts).
+    @MainActor static func renderCards(dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        for (i, id) in ids.prefix(Int(n)).enumerated() where CGDisplayIsBuiltin(id) == 0 {
+            let details = Identity.monitor(id, fallbackName: "Monitor")
+            let view = ScreenCard(details: details, referenceName: "Your Mac").frame(width: 320).padding(.vertical, 8)
+                .background(Color(white: 0.16)).environment(\.colorScheme, .dark)
+            let r = ImageRenderer(content: view); r.scale = 2
+            if let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: "\(dir)/card-\(i).png"))
+                print("Wrote \(dir)/card-\(i).png")
+            }
+        }
     }
 
     /// Makes a new release key: the private half (base64) on standard output, for piping straight into the

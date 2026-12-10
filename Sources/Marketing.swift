@@ -40,7 +40,7 @@ extension Model {
         m.mirrorSourceID = builtIn
         m.linkState = .unlinked
         m.accessibilityTrusted = true
-        m.keysActive = true
+        m.keysArmed = true
         m.clamshellEnabled = true
         m.clamshellStatus = .active
         m.clamshellHelperInstalled = true
@@ -54,7 +54,7 @@ extension Model {
             made: "Week 9, 2025",
             gamut: Gamut(red: .init(x: 0.676, y: 0.317), green: .init(x: 0.272, y: 0.664),
                          blue: .init(x: 0.150, y: 0.058), white: .init(x: 0.3127, y: 0.3290)),
-            hdr: "HDR10 · 600 nits peak", connection: "DisplayPort", bitDepth: 10)
+            hdr: "HDR10 · 600 nits peak", connection: "DisplayPort", bitDepth: 10, isExternal: true, hdrKnown: true)
         m.nativeWarmth = [monitor: 6500]
         m.pictures = [monitor: PictureSettings(kelvin: 5900, contrast: 1.06, red: 0.9, saturation: 0.92)]
         m.canSaturate = [monitor]
@@ -278,8 +278,8 @@ enum Marketing {
             MenuBarStrip(prismX: 670, width: size.width)
             GlassPanel(canvas: size, variant: 2, radius: BrightnessHUDView.size.height / 2) { BrightnessHUDView(state: bar) }
                 .offset(x: (size.width - BrightnessHUDView.size.width) / 2, y: 40)
-            Headline(eyebrow: "Brightness keys", title: "Lid closed.\nKeys still work.",
-                     text: "With the lid shut, your keyboard's brightness keys dim the monitor you're using. Each press glides one of sixteen steps, like the Mac's own screen, and a brightness bar in macOS's style fills along with it.")
+            Headline(eyebrow: "Brightness keys", title: "Your monitor.\nYour keys.",
+                     text: "Put the pointer on your monitor and the brightness keys dim it, lid open or closed. Any keyboard. Each press glides one of sixteen steps, and a brightness bar in macOS's style fills along with it. Prism never sees what you type.")
                 .frame(width: 470, alignment: .leading)
                 .offset(x: 66, y: 196)
             GlassPanel(canvas: size, variant: 2) {

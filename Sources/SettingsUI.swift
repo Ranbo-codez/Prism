@@ -1,4 +1,5 @@
 import SwiftUI
+import Carbon
 
 /// A row of mutually exclusive choices, styled like the panel's buttons.
 struct ChoiceChips<Value: Hashable>: View {
@@ -161,6 +162,7 @@ struct BrightnessSettings: View {
 
 struct KeySettings: View {
     @ObservedObject var model: Model
+    @ObservedObject private var recorder = KeyRecorder.shared
 
     var body: some View {
         let s = model.settings
@@ -170,26 +172,51 @@ struct KeySettings: View {
                 model.updateSettings { $0.brightnessKeys = v }
             }
             Caption(modeText(s.brightnessKeys))
-            if s.brightnessKeys != .off && !model.keysActive {
-                if model.accessibilityTrusted {
-                    Caption("Starting…")
-                } else {
-                    Caption("Prism needs Accessibility permission to see the brightness keys.", color: .orange)
-                    HoverRow(action: {
-                        KeyboardMouseLink.requestTrust()
-                        KeyboardMouseLink.openAccessibilitySettings()
-                    }) {
-                        Text("Open Accessibility Settings…").font(.system(size: 13))
+            if s.brightnessKeys != .off {
+                Label13("Keys")
+                ChoiceChips(options: KeySource.allCases.map { ($0, $0.label) }, selected: s.keySource) { v in
+                    recorder.stop()
+                    model.updateSettings {
+                        $0.keySource = v
+                        if v == .custom && $0.upKeyCombo == nil && $0.downKeyCombo == nil {
+                            $0.upKeyCombo = KeyRecorder.suggestedUp
+                            $0.downKeyCombo = KeyRecorder.suggestedDown
+                        }
                     }
                 }
-            }
-            if s.brightnessKeys != .off {
+                if s.keySource == .brightness {
+                    if model.accessibilityTrusted {
+                        Caption("Your keyboard's brightness keys, or F14 and F15 on a PC keyboard. Prism receives only these, never what you type.")
+                    } else {
+                        Caption("Many keyboards send these keys the way they send volume and play. To take those from macOS, Prism needs Accessibility permission. It still never sees what you type.", color: .orange)
+                        HoverRow(action: {
+                            KeyboardMouseLink.requestTrust()
+                            KeyboardMouseLink.openAccessibilitySettings()
+                        }) {
+                            Text("Open Accessibility Settings…").font(.system(size: 13))
+                        }
+                    }
+                } else {
+                    KeyRecorderRow(title: "Brighter", combo: s.upKeyCombo, which: .up, model: model, recorder: recorder)
+                    KeyRecorderRow(title: "Dimmer", combo: s.downKeyCombo, which: .down, model: model, recorder: recorder)
+                    if let message = recorder.message {
+                        Caption(message, color: .orange)
+                    } else if model.keyConflict {
+                        Caption("Another app already uses one of these keys. Pick different ones.", color: .orange)
+                    } else {
+                        Caption("Click a key to change it, then press the new one (Esc cancels). Prism receives only these two keys and nothing else you type.")
+                    }
+                }
                 Label13("Presses from dark to full")
                 ChoiceChips(options: PrismSettings.stepChoices.map { ($0, "\($0)") }, selected: s.keySteps) { v in
                     model.updateSettings { $0.keySteps = v }
                 }
-                Caption(s.keySteps == 16 ? "16, as on your Mac's own screen. Hold ⌥⇧ for quarter steps."
-                                         : "Hold ⌥⇧ for quarter steps.")
+                if s.keySource == .brightness {
+                    Caption(s.keySteps == 16 ? "16, as on your Mac's own screen. Hold ⌥⇧ for quarter steps."
+                                             : "Hold ⌥⇧ for quarter steps.")
+                } else if s.keySteps == 16 {
+                    Caption("16, as on your Mac's own screen.")
+                }
                 SettingSwitch(title: "Change every monitor at once", subtitle: "Otherwise only the one the pointer is on",
                               isOn: s.keysAllScreens) { v in model.updateSettings { $0.keysAllScreens = v } }
                 SettingSwitch(title: "Show the brightness bar", isOn: s.showBrightnessHUD) { v in
@@ -211,13 +238,14 @@ struct KeySettings: View {
                 }
             }
         }
+        .onDisappear { recorder.stop() }
     }
 
     private func modeText(_ mode: KeyControl) -> String {
         switch mode {
         case .off: return "The brightness keys work as macOS sets them."
-        case .lidClosed: return "With the lid closed, your keyboard's brightness keys dim your monitor. With it open, they dim the Mac's own screen as usual."
-        case .always: return "The brightness keys dim the monitor the pointer is on. On the Mac's own screen or an Apple display, macOS handles them as usual."
+        case .lidClosed: return "Only with the lid closed. With it open, the keys dim the Mac's own screen as usual, wherever the pointer is."
+        case .always: return "The keys dim the monitor the pointer is on, lid open or closed. On the Mac's own screen or an Apple display, macOS handles them as usual."
         }
     }
 }
@@ -313,5 +341,87 @@ struct PanelLayoutSettings: View {
             SettingSwitch(title: "Open on the screen you clicked", subtitle: "Otherwise Prism opens on the main display",
                           isOn: s.openOnClickedScreen) { v in model.updateSettings { $0.openOnClickedScreen = v } }
         }
+    }
+}
+
+
+/// Records a key for the brightness keys: while it's on, the next key pressed in Prism's panel is taken as the
+/// new key. Only keys pressed into Prism's own panel are seen, and only while recording.
+final class KeyRecorder: ObservableObject {
+    static let shared = KeyRecorder()
+    enum Which { case up, down }
+
+    @Published private(set) var recording: Which?
+    @Published private(set) var message: String?
+    private var monitor: Any?
+
+    static let suggestedUp = KeyCombo(key: 126, modifiers: UInt32(controlKey | optionKey), label: "⌃⌥↑")
+    static let suggestedDown = KeyCombo(key: 125, modifiers: UInt32(controlKey | optionKey), label: "⌃⌥↓")
+
+    func start(_ which: Which, model: Model) {
+        stop()
+        recording = which
+        message = nil
+        BrightnessKeys.shared.isSuspended = true   // so pressing the current key records it instead of dimming
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak model] event in
+            guard let self, let model else { return event }
+            self.take(event, model: model)
+            return nil
+        }
+    }
+
+    private func take(_ event: NSEvent, model: Model) {
+        guard let which = recording else { return }
+        if event.keyCode == KeyCombo.escape { stop(); return }
+        let combo = KeyCombo(event: event)
+        guard combo.isAllowed else {
+            message = "\(combo.label) on its own would stop working everywhere else. Hold ⌃, ⌥ or ⌘ with it, or use a function key (F1 to F20)."
+            return
+        }
+        let other = which == .up ? model.settings.downKeyCombo : model.settings.upKeyCombo
+        if let other, other.key == combo.key, other.modifiers == combo.modifiers {
+            message = "\(combo.label) is already the other key."
+            return
+        }
+        model.updateSettings { if which == .up { $0.upKeyCombo = combo } else { $0.downKeyCombo = combo } }
+        stop()
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        if recording != nil { recording = nil }
+        message = nil
+        if BrightnessKeys.shared.isSuspended { BrightnessKeys.shared.isSuspended = false }
+    }
+}
+
+struct KeyRecorderRow: View {
+    let title: String
+    let combo: KeyCombo?
+    let which: KeyRecorder.Which
+    @ObservedObject var model: Model
+    @ObservedObject var recorder: KeyRecorder
+
+    var body: some View {
+        let active = recorder.recording == which
+        HStack(spacing: 10) {
+            Text(title).font(.system(size: 13))
+            Spacer(minLength: 4)
+            Button {
+                active ? recorder.stop() : recorder.start(which, model: model)
+            } label: {
+                Text(active ? "Press a key…" : (combo?.label ?? "Choose…"))
+                    .font(.system(size: 12, weight: .semibold, design: active ? .default : .rounded))
+                    .foregroundStyle(active ? Color.accentColor : Color.primary)
+                    .padding(.horizontal, 10).frame(minWidth: 84).frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(active ? 0.04 : 0.1)))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(active ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: active ? 1.5 : 1))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 4)
     }
 }

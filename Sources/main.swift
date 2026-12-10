@@ -27,6 +27,9 @@ if arguments.contains("--selftest-scroll") {
 if arguments.contains("--selftest-updates") {
     MainActor.assumeIsolated { DevTools.updatesTest() }; exit(0)
 }
+if let dir = argument(after: "--render-cards") {
+    MainActor.assumeIsolated { DevTools.renderCards(dir: dir) }; exit(0)
+}
 if arguments.contains("--make-release-key") {
     DevTools.makeReleaseKey(); exit(0)
 }
@@ -34,10 +37,13 @@ if let path = argument(after: "--sign-update") {
     exit(DevTools.signUpdate(path) ? 0 : 1)
 }
 if let dir = argument(after: "--post-brightness") {
-    DevTools.postBrightness(up: dir == "up"); exit(0)
+    DevTools.postBrightness(up: dir == "up", special: arguments.contains("--special")); exit(0)
 }
 if let secs = argument(after: "--watch-keys").flatMap(Double.init) {
     MainActor.assumeIsolated { DevTools.watchKeys(seconds: secs) }; exit(0)
+}
+if let secs = argument(after: "--diagnose-keys").flatMap(Double.init) {
+    MainActor.assumeIsolated { DevTools.watchKeys(seconds: secs, hotKeys: true) }; exit(0)
 }
 if arguments.contains("--selftest-keys") {
     let dir = argument(after: "--selftest-keys").flatMap { $0.hasPrefix("--") ? nil : $0 }
