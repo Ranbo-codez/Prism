@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return nil }
             return BrightnessKeys.targets(model: self.model, settings: self.model.settings)
         }
+        BrightnessKeys.shared.everyScreen = { [weak self] in
+            guard let self else { return nil }
+            return BrightnessKeys.everyScreen(model: self.model, settings: self.model.settings)
+        }
         BrightnessKeys.shared.onPress = { [weak self] up, fine, targets in self?.brightnessKey(up: up, fine: fine, targets: targets) }
         BrightnessKeys.shared.onStateChange = { [weak self] in self?.model.refresh() }
         model.onPreviewHUD = { [weak self] in self?.previewHUD() }

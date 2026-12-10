@@ -167,6 +167,8 @@ final class BrightnessKeys {
 
     /// The displays a press should change, or nil to leave the press to macOS.
     var decide: (() -> [CGDirectDisplayID]?)?
+    /// Every screen, for a press with ⇧ held, or nil when there's no monitor for Prism to change.
+    var everyScreen: (() -> [CGDirectDisplayID]?)?
     /// A key went down (or repeated while held) for these displays.
     var onPress: ((_ up: Bool, _ fine: Bool, _ targets: [CGDirectDisplayID]) -> Void)?
     var onStateChange: (() -> Void)?
@@ -175,11 +177,18 @@ final class BrightnessKeys {
     /// "PrKy": marks Prism's brightness hot keys apart from its panel shortcut.
     static let signature: OSType = 0x5072_4B79
 
-    struct Binding: Equatable { let key: UInt32; let modifiers: UInt32; let up: Bool; let fine: Bool }
+    /// `every`: the key with ⇧ held, which changes every screen at once.
+    struct Binding: Equatable { let key: UInt32; let modifiers: UInt32; let up: Bool; let fine: Bool; var every = false }
+
+    /// How much of the keys Prism holds: none, only ⇧ + the keys (the pointer is on a screen macOS dims), or all.
+    private enum Hold { case none, everyScreen, all }
+    private var hold = Hold.none
 
     private(set) var isEnabled = false
     /// Prism holds the keys right now.
-    private(set) var isArmed = false
+    var isArmed: Bool { hold == .all }
+    /// Prism holds ⇧ + the keys, for every screen at once (it does whenever it holds the keys at all).
+    var holdsEveryScreenKeys: Bool { hold != .none }
     /// The chosen keys are already used by another app.
     private(set) var conflict = false
     /// Presses Prism has taken (for the self-test).
@@ -213,19 +222,26 @@ final class BrightnessKeys {
         switch source {
         case .brightness:
             // Key codes 144 / 145 always; F14 / F15 when macOS itself uses them for brightness.
-            let fine = UInt32(optionKey | shiftKey)
+            let fine = UInt32(optionKey | shiftKey), shift = UInt32(shiftKey)
             return SystemBrightnessShortcuts.keyPairs.filter { pair in
                 pair.up == Self.upKey || SystemBrightnessShortcuts.macOSUses(pair.down) || SystemBrightnessShortcuts.macOSUses(pair.up)
             }.flatMap { pair in
                 [Binding(key: pair.up, modifiers: 0, up: true, fine: false),
                  Binding(key: pair.down, modifiers: 0, up: false, fine: false),
                  Binding(key: pair.up, modifiers: fine, up: true, fine: true),
-                 Binding(key: pair.down, modifiers: fine, up: false, fine: true)]
+                 Binding(key: pair.down, modifiers: fine, up: false, fine: true),
+                 Binding(key: pair.up, modifiers: shift, up: true, fine: false, every: true),
+                 Binding(key: pair.down, modifiers: shift, up: false, fine: false, every: true)]
             }
         case .custom:
             guard let custom else { return [] }
-            return [Binding(key: custom.up.key, modifiers: custom.up.modifiers, up: true, fine: false),
-                    Binding(key: custom.down.key, modifiers: custom.down.modifiers, up: false, fine: false)]
+            var list = [Binding(key: custom.up.key, modifiers: custom.up.modifiers, up: true, fine: false),
+                        Binding(key: custom.down.key, modifiers: custom.down.modifiers, up: false, fine: false)]
+            // With ⇧ added, unless a key already has ⇧ in it.
+            for (combo, up) in [(custom.up, true), (custom.down, false)] where combo.modifiers & UInt32(shiftKey) == 0 {
+                list.append(Binding(key: combo.key, modifiers: combo.modifiers | UInt32(shiftKey), up: up, fine: false, every: true))
+            }
+            return list
         }
     }
 
@@ -244,25 +260,39 @@ final class BrightnessKeys {
 
     /// Takes or lets go of the keys for where the pointer is now, the lid, and the screens connected.
     func update() {
-        guard isEnabled, !isSuspended, !bindings.isEmpty, let targets = decide?(), !targets.isEmpty else { disarm(); return }
-        // If macOS's own shortcuts can't be paused, its screen would dim along with the monitor: leave the keys to it.
-        if source == .brightness && !SystemBrightnessShortcuts.available && Self.builtInActive() { disarm(); return }
-        arm()
+        guard isEnabled, !isSuspended, !bindings.isEmpty else { disarm(); return }
+        var want = Hold.none
+        if let targets = decide?(), !targets.isEmpty,
+           // If macOS's own shortcuts can't be paused, its screen would dim along with the monitor: leave the keys to it.
+           !(source == .brightness && !SystemBrightnessShortcuts.available && Self.builtInActive()) {
+            want = .all
+        } else if let every = everyScreen?(), !every.isEmpty {
+            want = .everyScreen
+        }
+        if want != hold {
+            disarm()
+            if want != .none { arm(want) }
+        }
         // Accessibility may have been allowed since the keys were taken.
-        if isArmed && source == .brightness && tap == nil { startTap() }
+        if hold != .none && source == .brightness && tap == nil { startTap() }
     }
 
-    private func arm() {
-        guard !isArmed else { return }
+    private func arm(_ level: Hold) {
         installHandler()
         var failed = false
-        armedBindings = bindings
+        // With the pointer on a screen macOS dims, only ⇧ + the keys: a plain press stays with macOS.
+        armedBindings = level == .all ? bindings : bindings.filter(\.every)
         var held = Set<UInt32>()
         for (i, b) in armedBindings.enumerated() {
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(b.key, b.modifiers, EventHotKeyID(signature: Self.signature, id: UInt32(i)),
                                              GetApplicationEventTarget(), 0, &ref)
-            if status == noErr, let ref { refs.append(ref); held.insert(b.key) } else { failed = true }
+            if status == noErr, let ref {
+                refs.append(ref)
+                if !b.every { held.insert(b.key) }
+            } else if !b.every {
+                failed = true   // a ⇧ version another app uses is simply left to it
+            }
         }
         if failed && source == .custom {
             unregister()
@@ -270,8 +300,9 @@ final class BrightnessKeys {
             return
         }
         // Only for keys Prism actually got: if another app holds F14, macOS keeps its F14 shortcut.
-        if source == .brightness { SystemBrightnessShortcuts.pause(keys: held) }
-        isArmed = true
+        // macOS has no ⇧-only brightness shortcut, so holding just ⇧ + the keys pauses nothing.
+        if level == .all && source == .brightness { SystemBrightnessShortcuts.pause(keys: held) }
+        hold = level
         if source == .brightness { startTap() }
         onStateChange?()
     }
@@ -282,10 +313,12 @@ final class BrightnessKeys {
         unregister()
         stopTap()
         SystemBrightnessShortcuts.resume()
-        guard isArmed else { return }
-        isArmed = false
+        guard hold != .none else { return }
+        hold = .none
         onStateChange?()
     }
+
+    private func targets(every: Bool) -> [CGDirectDisplayID]? { every ? everyScreen?() : decide?() }
 
     private func unregister() {
         for r in refs { UnregisterEventHotKey(r) }
@@ -312,7 +345,7 @@ final class BrightnessKeys {
         guard index < all.count else { return }
         let b = all[index]
         guard pressed else { stopRepeat(); return }
-        guard let targets = decide?(), !targets.isEmpty else { update(); return }
+        guard let targets = targets(every: b.every), !targets.isEmpty else { update(); return }
         taken += 1
         onPress?(b.up, b.fine, targets)
         startRepeat(b)
@@ -329,7 +362,7 @@ final class BrightnessKeys {
                 guard let self else { return }
                 // Stop if the key isn't down any more (in case its release went astray).
                 guard CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(b.key)),
-                      let targets = self.decide?(), !targets.isEmpty else { self.stopRepeat(); return }
+                      let targets = self.targets(every: b.every), !targets.isEmpty else { self.stopRepeat(); return }
                 self.onPress?(b.up, b.fine, targets)
             }
             RunLoop.main.add(t, forMode: .common)
@@ -380,15 +413,19 @@ final class BrightnessKeys {
             return pass
         }
         // Volume, media and every other special key go straight on.
-        guard type.rawValue == Self.systemDefined, isArmed, let key = Self.specialBrightnessKey(event) else { return pass }
-        // ⌥ alone opens Displays settings, as it always has. ⌥⇧ moves a quarter step.
-        let option = event.flags.contains(.maskAlternate), shift = event.flags.contains(.maskShift)
+        guard type.rawValue == Self.systemDefined, hold != .none, let key = Self.specialBrightnessKey(event) else { return pass }
+        // ⌥ alone opens Displays settings, as it always has. ⌥⇧ moves a quarter step. ⇧ alone changes every screen.
+        let flags = event.flags
+        let option = flags.contains(.maskAlternate), shift = flags.contains(.maskShift)
+        let every = shift && !option && !flags.contains(.maskControl) && !flags.contains(.maskCommand)
         if option && !shift { return pass }
+        // With the pointer on a screen macOS dims, Prism takes only ⇧ presses.
+        if !every && hold != .all { return pass }
         if key.keyDown {   // macOS repeats these itself while the key is held
             taken += 1
             let up = key.up, fine = option && shift
             DispatchQueue.main.async { [weak self] in
-                guard let self, let targets = self.decide?(), !targets.isEmpty else { return }
+                guard let self, let targets = self.targets(every: every), !targets.isEmpty else { return }
                 self.onPress?(up, fine, targets)
             }
         }
@@ -452,16 +489,37 @@ final class BrightnessKeys {
         return [first]
     }
 
-    /// The decision for the screens connected right now.
-    static func targets(model: Model, settings: PrismSettings) -> [CGDirectDisplayID]? {
-        guard settings.brightnessKeys != .off else { return nil }
-        let controllable = model.externals.filter { $0.mirrors == 0 }.map(\.id).filter {
+    /// ⇧ + a key: every screen at once, the Mac's own and Apple displays included, wherever the pointer is.
+    /// Only when there's a monitor for Prism to change; otherwise the press is macOS's as usual.
+    static func everyScreen(_ c: Context) -> [CGDirectDisplayID]? {
+        guard c.mode != .off, !c.controllable.isEmpty else { return nil }
+        return c.controllable + c.native.sorted()
+    }
+
+    /// Monitors Prism dims, in display order.
+    static func controllable(model: Model) -> [CGDirectDisplayID] {
+        model.externals.filter { $0.mirrors == 0 }.map(\.id).filter {
             let m = ExternalBrightness.shared.method($0)
             return m == .ddc || m == .software
         }
-        let native = Set(model.displays.map(\.id).filter { BuiltInBrightness.get($0) != nil })
-        return decide(Context(mode: settings.brightnessKeys, builtInActive: builtInActive(), pointer: displayUnderPointer(),
-                              controllable: controllable, native: native, allScreens: settings.keysAllScreens))
+    }
+
+    static func context(model: Model, settings: PrismSettings) -> Context {
+        let controllable = controllable(model: model)
+        let native = Set(model.displays.map(\.id).filter { !controllable.contains($0) && BuiltInBrightness.get($0) != nil })
+        return Context(mode: settings.brightnessKeys, builtInActive: builtInActive(), pointer: displayUnderPointer(),
+                       controllable: controllable, native: native, allScreens: settings.keysAllScreens)
+    }
+
+    /// The decision for the screens connected right now.
+    static func targets(model: Model, settings: PrismSettings) -> [CGDirectDisplayID]? {
+        guard settings.brightnessKeys != .off else { return nil }
+        return decide(context(model: model, settings: settings))
+    }
+
+    static func everyScreen(model: Model, settings: PrismSettings) -> [CGDirectDisplayID]? {
+        guard settings.brightnessKeys != .off else { return nil }
+        return everyScreen(context(model: model, settings: settings))
     }
 
     /// What a brightness key does: each monitor glides one step, and the bar follows the level as it moves.
@@ -472,16 +530,30 @@ final class BrightnessKeys {
         let pointer = displayUnderPointer()
         let shown = targets.first { $0 == pointer } ?? firstTarget
         let showBar = settings.showBrightnessHUD
+        let monitors = Set(controllable(model: model))
+        // With ⇧, the Mac's own screen and Apple displays are in the list too: macOS's own brightness control sets them.
+        let native = targets.filter { !monitors.contains($0) && BuiltInBrightness.get($0) != nil }
         for id in targets {
-            let current = ExternalBrightness.shared.value(id)
-            let level = step(from: glide.target(id) ?? current, up: up, steps: settings.keySteps, fine: fine)
-            glide.go(id, from: current, to: level) { v in
-                model.setExternalBrightness(id, v)
-                if showBar && id == shown { BrightnessHUD.shared.setLevel(v) }
+            if monitors.contains(id) {
+                // A monitor set to follow the Mac's screen follows it, rather than stepping as well.
+                if !native.isEmpty && ExternalBrightness.shared.followRatio[id] != nil { continue }
+                let current = ExternalBrightness.shared.value(id)
+                let level = step(from: glide.target(id) ?? current, up: up, steps: settings.keySteps, fine: fine)
+                glide.go(id, from: current, to: level) { v in
+                    model.setExternalBrightness(id, v)
+                    if showBar && id == shown { BrightnessHUD.shared.setLevel(v) }
+                }
+            } else if native.contains(id), let current = BuiltInBrightness.get(id) {
+                let level = step(from: glide.target(id) ?? current, up: up, steps: settings.keySteps, fine: fine)
+                glide.go(id, from: current, to: level) { v in
+                    BuiltInBrightness.set(id, v)
+                    if showBar && id == shown { BrightnessHUD.shared.setLevel(v) }
+                }
             }
         }
         if showBar {
-            BrightnessHUD.shared.show(level: ExternalBrightness.shared.value(shown), on: shown, position: settings.hudPosition)
+            let level = monitors.contains(shown) ? ExternalBrightness.shared.value(shown) : (BuiltInBrightness.get(shown) ?? 0)
+            BrightnessHUD.shared.show(level: level, on: shown, position: settings.hudPosition)
         }
     }
 

@@ -211,10 +211,12 @@ struct KeySettings: View {
                 ChoiceChips(options: PrismSettings.stepChoices.map { ($0, "\($0)") }, selected: s.keySteps) { v in
                     model.updateSettings { $0.keySteps = v }
                 }
+                let sixteen = s.keySteps == 16 ? "16, as on your Mac's own screen. " : ""
                 if s.keySource == .brightness {
-                    Caption(s.keySteps == 16 ? "16, as on your Mac's own screen. Hold ⌥⇧ for quarter steps."
-                                             : "Hold ⌥⇧ for quarter steps.")
-                } else if s.keySteps == 16 {
+                    Caption(sixteen + "Hold ⌥⇧ for quarter steps, or ⇧ for every screen at once.")
+                } else if [s.upKeyCombo, s.downKeyCombo].allSatisfy({ ($0?.modifiers ?? 0) & UInt32(shiftKey) == 0 }) {
+                    Caption(sixteen + "Add ⇧ to change every screen at once.")
+                } else if !sixteen.isEmpty {
                     Caption("16, as on your Mac's own screen.")
                 }
                 SettingSwitch(title: "Change every monitor at once", subtitle: "Otherwise only the one the pointer is on",

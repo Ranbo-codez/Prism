@@ -176,6 +176,13 @@ enum DevTools {
         func d(_ mode: KeyControl, lidOpen: Bool, pointer: CGDirectDisplayID?, _ ctl: [CGDirectDisplayID] = [10, 11], all: Bool = false) -> [CGDirectDisplayID]? {
             BrightnessKeys.decide(C(mode: mode, builtInActive: lidOpen, pointer: pointer, controllable: ctl, native: [mac, xdr], allScreens: all))
         }
+        func e(_ mode: KeyControl, lidOpen: Bool, _ ctl: [CGDirectDisplayID] = [10, 11], native: Set<CGDirectDisplayID> = [mac, xdr]) -> [CGDirectDisplayID]? {
+            BrightnessKeys.everyScreen(C(mode: mode, builtInActive: lidOpen, pointer: mac, controllable: ctl, native: native, allScreens: false))
+        }
+        check(e(.always, lidOpen: true) == [a, b, mac, xdr], "⇧: every screen at once, the Mac's own and Apple displays included")
+        check(e(.lidClosed, lidOpen: true) == [a, b, mac, xdr], "⇧ works in Lid closed mode too, with the lid open")
+        check(e(.always, lidOpen: false, native: []) == [a, b], "⇧ with the lid closed: every monitor")
+        check(e(.always, lidOpen: true, []) == nil && e(.off, lidOpen: true) == nil, "⇧ is macOS's own with no monitor for Prism, or with the keys off")
         check(d(.off, lidOpen: false, pointer: a) == nil, "Off: every press goes to macOS")
         check(d(.lidClosed, lidOpen: true, pointer: a) == nil, "Lid closed mode, lid open: macOS keeps the keys")
         check(d(.lidClosed, lidOpen: false, pointer: a) == [a], "Lid closed: the monitor under the pointer")
@@ -292,9 +299,12 @@ enum DevTools {
             var settings = PrismSettings.defaults
             let keys = BrightnessKeys.shared
             keys.decide = { BrightnessKeys.targets(model: model, settings: settings) }
+            keys.everyScreen = { BrightnessKeys.everyScreen(model: model, settings: settings) }
             var presses: [(up: Bool, fine: Bool)] = []
+            var lastTargets: [CGDirectDisplayID] = []
             keys.onPress = { up, fine, targets in
                 presses.append((up, fine))
+                lastTargets = targets
                 BrightnessKeys.respond(up: up, fine: fine, targets: targets, model: model, settings: settings)
             }
             guard let target = BrightnessKeys.targets(model: model, settings: settings)?.first else {
@@ -386,6 +396,27 @@ enum DevTools {
                 check(abs(level() - g0) < 0.0001, "…and back")
             }
 
+            // ⇧: every screen at once, the Mac's own included, one step each.
+            let shiftFn: CGEventFlags = [.maskSecondaryFn, .maskShift]
+            func everyScreenCheck(_ what: String, down: () -> Void, up: () -> Void) {
+                let m0 = level(), mac0 = macLevel(), p0 = presses.count
+                down(); spin(0.7)
+                let m1 = level(), mac1 = macLevel()
+                let macOK = mac0 == nil || mac1 == nil || abs(mac1! - next(mac0!, up: false)) < 0.002
+                check(presses.count == p0 + 1 && lastTargets.contains(target) && abs(m1 - next(m0, up: false)) < 0.0001 && macOK,
+                      String(format: "\(what) dims the monitor (%.0f%% → %.0f%%)", m0 * 100, m1 * 100)
+                      + (mac0 != nil ? String(format: " and the Mac's own screen (%.3f → %.3f), one step each", mac0!, mac1 ?? -1) : ""))
+                up(); spin(0.7)
+                let macBack = mac0 == nil || abs((macLevel() ?? -1) - mac0!) < 0.002
+                check(abs(level() - m0) < 0.0001 && macBack, "…and with brightness up, both come back")
+                restoreMac()
+            }
+            everyScreenCheck("⇧ + brightness down (key code 145)", down: { tap(145, shiftFn) }, up: { tap(144, shiftFn) })
+            if trusted {
+                everyScreenCheck("⇧ + brightness down as a special key", down: { specialPress(up: false, [.shift]) }, up: { specialPress(up: true, [.shift]) })
+            }
+            if usesF14 { everyScreenCheck("⇧ + F14", down: { tap(107, shiftFn) }, up: { tap(113, shiftFn) }) }
+
             // Smooth: in-between levels while it glides, and quick presses add up exactly.
             let start = level()
             tap(145); spin(0.06)
@@ -444,8 +475,9 @@ enum DevTools {
             if lidOpen, let macBefore {
                 settings.brightnessKeys = .lidClosed
                 keys.update()
-                check(!keys.isArmed && shortcuts.allSatisfy(SystemBrightnessShortcuts.enabled) && ownTaps().isEmpty,
-                      "When the keys aren't for a monitor, Prism lets go, has no event tap, and macOS's brightness shortcuts are back on")
+                check(!keys.isArmed && keys.holdsEveryScreenKeys && shortcuts.allSatisfy(SystemBrightnessShortcuts.enabled)
+                      && ownTaps().count == (trusted ? 1 : 0),
+                      "When the keys aren't for a monitor, Prism holds only ⇧ + the keys, and macOS's brightness shortcuts are back on")
                 let p1 = presses.count
                 tap(145); spin(0.8)
                 let m1 = macLevel() ?? macBefore
@@ -460,6 +492,12 @@ enum DevTools {
                           String(format: "…and so does a special-key press (Prism took %d; Mac %.3f → %.3f)", presses.count - p2, macBefore, m2))
                     restoreMac()
                 }
+                // ⇧ still changes every screen from here, and macOS doesn't also act on it (that would be two steps).
+                everyScreenCheck("Here too, ⇧ + brightness down (key code 145)", down: { tap(145, shiftFn) }, up: { tap(144, shiftFn) })
+                if trusted {
+                    everyScreenCheck("Here too, ⇧ + brightness down as a special key", down: { specialPress(up: false, [.shift]) }, up: { specialPress(up: true, [.shift]) })
+                }
+                if usesF14 { everyScreenCheck("Here too, ⇧ + F14", down: { tap(107, shiftFn) }, up: { tap(113, shiftFn) }) }
                 settings.brightnessKeys = .always
             }
 
@@ -474,6 +512,7 @@ enum DevTools {
             check(abs(level() - next(c0, up: false)) < 0.0001, "⌃⌥↓ dims the monitor")
             tap(126, arrows); spin(0.6)
             check(abs(level() - c0) < 0.0001, "⌃⌥↑ brightens it again")
+            everyScreenCheck("⌃⌥⇧↓", down: { tap(125, arrows.union(.maskShift)) }, up: { tap(126, arrows.union(.maskShift)) })
             let p2 = presses.count
             tap(145); spin(0.6)
             check(presses.count == p2, "The brightness keys now go to macOS, not Prism")
@@ -492,7 +531,7 @@ enum DevTools {
             if let blocker { UnregisterEventHotKey(blocker) }
 
             keys.configure(enabled: false, source: .brightness, up: nil, down: nil)
-            check(!keys.isArmed && shortcuts.map(SystemBrightnessShortcuts.enabled) == wereOn
+            check(!keys.isArmed && !keys.holdsEveryScreenKeys && ownTaps().isEmpty && shortcuts.map(SystemBrightnessShortcuts.enabled) == wereOn
                   && UserDefaults.standard.object(forKey: SystemBrightnessShortcuts.pausedKey) == nil,
                   "Turning the keys off lets go and leaves macOS's shortcuts exactly as they were")
             model.setExternalBrightness(target, before)

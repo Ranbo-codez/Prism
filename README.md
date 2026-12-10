@@ -177,6 +177,8 @@ nothing to dim at all. Prism gives them to your monitor:
 - A **brightness bar** in the style of macOS 27's fades in on the monitor you're changing and fills along
   with it. It appears at the top centre; pick any of nine spots (corners, edges or the middle) in Advanced
   Settings, and Prism shows it there so you can see.
+- Hold **⇧** as you press them to change **every screen at once**: the Mac's own, Apple displays and every
+  monitor, one step each, wherever the pointer is.
 - With several monitors, the keys dim the one the pointer is on, or all of them at once. Want the keys
   only while the lid is closed? Choose **Lid closed**.
 
@@ -192,10 +194,11 @@ each the narrowest way macOS allows:
   Prism asks macOS for exactly those keys, the way apps set up global shortcuts, and macOS hands it those
   alone. This needs no permission, and neither do keys you pick yourself.
 
-Prism only takes the keys while they're for your monitor: the tap and the keys exist only while the pointer
-is on it (or the lid is closed). Meanwhile it pauses macOS's own brightness shortcuts for those keys, so the
-Mac's screen doesn't dim at the same time, and switches them back on as soon as the pointer leaves or Prism
-quits. That's the same switch as System Settings › Keyboard › Keyboard Shortcuts, used for this login only:
+Prism only takes a plain press while it's for your monitor: the pointer is on it (or the lid is closed).
+Elsewhere it holds just ⇧ + the keys, for every screen at once, and a plain press goes to macOS as usual.
+While it takes the plain keys, it pauses macOS's own brightness shortcuts for them, so the Mac's screen
+doesn't dim at the same time, and switches them back on as soon as the pointer leaves or Prism quits. (macOS
+has no shortcut of its own for ⇧ + brightness, so that needs nothing paused.) That's the same switch as System Settings › Keyboard › Keyboard Shortcuts, used for this login only:
 your saved settings don't change. If you've switched macOS's F14 / F15 brightness shortcut off to use those
 keys for something else, Prism leaves them alone too.
 
@@ -426,7 +429,7 @@ shows as unavailable instead of crashing. This is also why Prism can't be on the
 | Saturation | An ICC v2 display profile (matrix + gamma) built from the EDID primaries, set through ColorSync | ✅ profiles pass ColorSync's own verification; set on the monitor and the previous profile restored, no files left behind |
 | Advanced settings | Stored as one value in Prism's preferences; unknown or out-of-range values fall back safely | ✅ decoding, ranges and the battery-limit rules tested; all three shortcuts register and all six icons draw on macOS 27 |
 | Panel size and scrolling | Every page keeps the home page's height and scrolls | ✅ checked live through Accessibility: same size on the monitor page, scrolls to the end |
-| Brightness keys | Special keys (brightness, volume, media) through a Quartz event tap that asks for nothing else; key codes 144 / 145, F14 / F15 or two keys you pick through macOS's hot-key API (`RegisterEventHotKey`). Held only while the pointer is on a monitor Prism dims, or the lid is closed; macOS's own brightness shortcuts for those keys (SkyLight's symbolic hot keys) are paused meanwhile. The bar is Prism's own glass window | ✅ simulated presses of all three kinds on macOS 27, lid open: the monitor under the pointer steps a sixteenth, gliding, and the Mac's screen doesn't move; ⌥⇧ quarter steps; a held key repeats and stops when let go; quick presses add up exactly; when the keys aren't for a monitor, Prism has no tap and the keys go back to macOS; your own keys (⌃⌥↑ / ⌃⌥↓) work and a clash with another app is reported; Prism's tap asks for special keys only. ✅ a real keyboard that sends special keys, lid open: the monitor under the pointer dims and the Mac's screen doesn't. Key codes 144 / 145 and F14 / F15 are checked with simulated presses only |
+| Brightness keys | Special keys (brightness, volume, media) through a Quartz event tap that asks for nothing else; key codes 144 / 145, F14 / F15 or two keys you pick through macOS's hot-key API (`RegisterEventHotKey`). Held only while the pointer is on a monitor Prism dims, or the lid is closed; macOS's own brightness shortcuts for those keys (SkyLight's symbolic hot keys) are paused meanwhile. ⇧ + a key is held whenever the keys are on, and steps every screen: monitors as usual, the Mac's own screen and Apple displays through macOS's DisplayServices. The bar is Prism's own glass window | ✅ simulated presses of all three kinds on macOS 27, lid open: the monitor under the pointer steps a sixteenth, gliding, and the Mac's screen doesn't move; ⌥⇧ quarter steps; ⇧ steps the monitor and the Mac's screen together, one step each, with the pointer on either (macOS doesn't also act on it); a held key repeats and stops when let go; quick presses add up exactly; when the keys aren't for a monitor, plain presses go back to macOS; your own keys (⌃⌥↑ / ⌃⌥↓) work and a clash with another app is reported; Prism's tap asks for special keys only. ✅ a real keyboard that sends special keys, lid open: the monitor under the pointer dims and the Mac's screen doesn't. Key codes 144 / 145 and F14 / F15 are checked with simulated presses only |
 | Follow built-in brightness | Reads the built-in level and scales the monitor to match | ⚠️ not yet tested |
 | Extend / Mirror to iPad | SidecarCore, plus CoreGraphics mirroring (public API) | ✅ connect, extend, mirror, back to extend, disconnect |
 | Link keyboard and mouse | Control Center's switch, through Accessibility; state from Universal Control's own system notifications | ✅ linking. The new state display is awaiting a check |
@@ -455,9 +458,9 @@ instead, which hands Prism those keys alone and needs no permission.
   Prism's own Accessibility permission applies).
 - `--selftest-keys` checks which monitor each press is for, the step sizes and the key settings, then (run
   with `open`, pointer on a monitor) sends simulated presses of every kind keyboards use (special keys, key
-  codes 144 / 145, F14 / F15): the monitor steps and the Mac's own screen doesn't, a held key repeats, your
-  own keys work, a clash is reported, Prism's tap asks for special keys only, and everything is put back as
-  it was.
+  codes 144 / 145, F14 / F15): the monitor steps and the Mac's own screen doesn't, ⇧ steps every screen
+  once, a held key repeats, your own keys work, a clash is reported, Prism's tap asks for special keys only,
+  and everything is put back as it was.
 - `--watch-keys <seconds>` (run with `open`) logs what special keys send, for a keyboard whose brightness
   keys don't work: function, brightness, media and modifier keys by name, anything else only as "ordinary
   key". It's a diagnostic you start by hand; Prism itself never does this.
@@ -478,7 +481,8 @@ instead, which hands Prism those keys alone and needs no permission.
 - Settings stay in Prism's own preferences on your Mac (`defaults read com.ranbirdhall.prism`).
 - Monitor details are read locally from the EDID. The serial-number field is skipped when decoding.
 - Prism never sees what you type. macOS hands it only special keys (brightness, volume, media) and the
-  brightness keys themselves (or the two you pick), and only while they're for your monitor.
+  brightness keys themselves (or the two you pick). It acts on a plain press only while it's for your
+  monitor, and on ⇧ + a brightness key anywhere; everything else goes straight on.
 
 ## FAQ
 
