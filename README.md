@@ -7,7 +7,8 @@
 <p align="center">
   <b>Every display setting on your Mac, one click away.</b><br>
   A native menu-bar panel for brightness, Dark Mode, Night Shift, True Tone, reference presets, colour profiles,<br>
-  monitor identification, iPad Sidecar and Universal Control, and running with the lid closed on battery.
+  monitor identification, brightness keys for any monitor, iPad Sidecar and Universal Control, and running with the<br>
+  lid closed on battery.
 </p>
 
 <p align="center">
@@ -122,6 +123,28 @@ while an external display is connected**:
 
 Turn it on or off with one switch. [Exactly what it runs is shown below.](#exactly-what-runs-with-your-password)
 
+### ⌨️ Brightness keys with the lid closed
+
+<p align="center"><img src="docs/keys.png" width="880" alt="A brightness bar under the menu bar, a glass capsule with a sun and sixteen segments, eleven of them lit, at the top centre of the screen, next to Prism's Brightness Keys settings: Lid closed selected, 16 presses from dark to full, and a small screen with nine spots for where the bar appears"></p>
+
+With the lid shut, macOS's brightness keys have nothing to dim, so you're back in the menu bar for every
+change. Prism gives the keys back:
+
+- Your keyboard's **brightness keys** (F1 and F2 on a Magic Keyboard) dim your monitor, **16 steps** from
+  dark to full like the Mac's own screen. Hold **⌥⇧** for quarter steps. **⌥** alone still opens Displays
+  settings, as it always has.
+- Each press **glides** to the next level instead of jumping, and quick presses or a held key run together
+  into one smooth change.
+- A **brightness bar** in the style of macOS 27's fades in on the monitor you're changing and fills along
+  with it. It appears at the top centre; pick any of nine spots (corners, edges or the middle) in Advanced
+  Settings, and Prism shows it there so you can see.
+- With several monitors, the keys dim the one the pointer is on, or all of them at once.
+- Choose **Always** and the keys dim the monitor under the pointer with the lid open too. The Mac's own
+  screen and Apple displays stay with macOS, which dims them itself.
+
+This needs Accessibility permission. Prism acts only on the two brightness keys and passes every other key
+on to macOS untouched. [Why it needs it.](#permissions)
+
 ### ⚙️ Make it yours
 
 <p align="center"><img src="docs/advanced.png" width="880" alt="Prism's Advanced Settings: a battery limit slider at 30%, sleep after no activity set to 15 minutes, the menu bar icon marker switch, six menu bar icon choices, a Show brightness switch and keyboard shortcut choices"></p>
@@ -137,6 +160,10 @@ Turn it on or off with one switch. [Exactly what it runs is shown below.](#exact
 | Darkest software dimming | 2% to 40% |
 | Menu bar icon | six symbols |
 | Brightness next to the menu bar icon | on or off |
+| Brightness keys for your monitors | off, with the lid closed (default) or always |
+| Presses from dark to full | 8, 16 (default) or 32 |
+| Brightness keys change | the monitor under the pointer, or every monitor at once |
+| Brightness bar | on or off; any of nine spots on the screen (default top centre) |
 | Keyboard shortcut to open Prism | off, ⌃⌥P, ⌃⌥⌘P or ⌃⌥D (no permission needed) |
 | What the panel shows | Dark Mode / Night Shift / True Tone, iPad, Lid Closed on Battery, monitor details, brightness percentages |
 | Where the panel opens | the screen you clicked, or the main display |
@@ -158,6 +185,7 @@ Settings** undoes the lot.
 | Monitor brightness that follows the built-in screen | — | ✓ |
 | Monitor white balance | — | ✓ |
 | Monitor saturation, contrast, midtones, tint and RGB levels | — | ✓ |
+| Brightness keys for third-party monitors, with a brightness bar | — | ✓ |
 | Battery limit and idle time for lid-closed use | — | ✓ |
 | Keyboard shortcut, menu bar icon and panel layout | — | ✓ |
 | Extend or mirror to iPad | ✓ | ✓ and choose which display to mirror |
@@ -178,7 +206,7 @@ If you'd rather trust only code you've read, build it yourself instead. It takes
 
 ## Build it yourself, fully offline
 
-All of Prism is in this repository: about 5,000 lines of Swift in [`Sources/`](Sources) and one
+All of Prism is in this repository: about 6,000 lines of Swift in [`Sources/`](Sources) and one
 [`build.sh`](build.sh). There's no Xcode project, no package manager, no dependencies and no binary
 assets: even the app icon is drawn in code ([`DevTools.swift`](Sources/DevTools.swift)). The build
 downloads nothing. It runs only Apple's own `swiftc`, `iconutil`, `codesign` and `hdiutil`.
@@ -275,7 +303,7 @@ Or remove it from Prism's gear page, under **Permissions › Lid-closed helper**
 
 | Permission | Used for | Asked when |
 |---|---|---|
-| **Accessibility** | Pressing Control Center's own *Link keyboard and mouse* switch for you (details below). Nothing else. | The first time you press **Keyboard & Mouse** |
+| **Accessibility** | Taking the brightness keys for your monitors, and pressing Control Center's own *Link keyboard and mouse* switch for you (details below). Nothing else. | The first time you press **Keyboard & Mouse**, or from **Advanced Settings › Brightness Keys** |
 | **Administrator password** | Installing the one-line rule above. Once. | The first time you turn on **Lid Closed on Battery** |
 | **Automation (System Events)** | A fallback for Dark Mode, used only if macOS ever removes the private call Prism normally uses | Normally never |
 
@@ -301,6 +329,7 @@ shows as unavailable instead of crashing. This is also why Prism can't be on the
 | Saturation | An ICC v2 display profile (matrix + gamma) built from the EDID primaries, set through ColorSync | ✅ profiles pass ColorSync's own verification; set on the monitor and the previous profile restored, no files left behind |
 | Advanced settings | Stored as one value in Prism's preferences; unknown or out-of-range values fall back safely | ✅ decoding, ranges and the battery-limit rules tested; all three shortcuts register and all six icons draw on macOS 27 |
 | Panel size and scrolling | Every page keeps the home page's height and scrolls | ✅ checked live through Accessibility: same size on the monitor page, scrolls to the end |
+| Brightness keys | A Quartz event tap that reads each key's code and takes only the brightness keys, whether they arrive as key codes 144 / 145 (a Magic Keyboard on macOS 27) or as "system-defined" events; the bar is Prism's own glass window | ✅ a Magic Keyboard's own keys on macOS 27, lid closed. Simulated presses of both kinds are taken by Prism, never reach macOS, glide the monitor under the pointer one sixteenth (caught partway), add up exactly when pressed quickly, and the bar follows; with the keys off they pass straight through |
 | Follow built-in brightness | Reads the built-in level and scales the monitor to match | ⚠️ not yet tested |
 | Extend / Mirror to iPad | SidecarCore, plus CoreGraphics mirroring (public API) | ✅ connect, extend, mirror, back to extend, disconnect |
 | Link keyboard and mouse | Control Center's switch, through Accessibility; state from Universal Control's own system notifications | ✅ linking. The new state display is awaiting a check |
@@ -309,6 +338,12 @@ shows as unavailable instead of crashing. This is also why Prism can't be on the
 **Why Accessibility for Universal Control?** macOS refuses Universal Control requests from any app that
 isn't signed by Apple (its agent answers *missing entitlement*). So Prism opens Control Center, presses the
 same switch you would, and closes it again. You'll see Control Center flash open for a moment.
+
+**Why Accessibility for the brightness keys?** To take a key press away from macOS, so it doesn't act on
+it as well, an app needs an event tap, and macOS only allows one with Accessibility permission. Some
+keyboards send the brightness keys as ordinary key presses (a Magic Keyboard on macOS 27 sends key codes 144
+and 145), so key presses pass through Prism's tap. It reads only each key's code, takes only those two keys
+and passes everything else on at once. Nothing is recorded or stored, and Prism has no network code.
 
 **Self-tests.** Run these from `~/Applications/Prism.app/Contents/MacOS/Prism`:
 
@@ -319,6 +354,11 @@ same switch you would, and closes it again. You'll see Control Center flash open
 - `--selftest-settings` checks the Advanced settings (no real settings are read or changed).
 - `--selftest-scroll` opens the panel, goes to a monitor's page and scrolls it (run it with `open`, so
   Prism's own Accessibility permission applies).
+- `--selftest-keys` checks which monitor each brightness key is for and the step sizes, then (run with `open`)
+  sends simulated brightness keys in both forms keyboards use, checks Prism takes them and macOS never
+  sees them, and puts the brightness back.
+- `--watch-keys <seconds>` (run with `open`) logs what special keys send, for a keyboard whose brightness
+  keys don't work: function, brightness, media and modifier keys by name, anything else only as "ordinary key".
 - `--selftest-sidecar` runs the full iPad sequence.
 
 ## Privacy
@@ -326,6 +366,8 @@ same switch you would, and closes it again. You'll see Control Center flash open
 - **No network code at all.** Prism never connects to anything: no analytics, no update checks, no accounts.
 - Settings stay in Prism's own preferences on your Mac (`defaults read com.ranbirdhall.prism`).
 - Monitor details are read locally from the EDID. The serial-number field is skipped when decoding.
+- The brightness-key tap reads only each key's code, acts only on the two brightness keys, and never records
+  or stores anything you type.
 
 ## FAQ
 
@@ -334,6 +376,9 @@ same switch you would, and closes it again. You'll see Control Center flash open
 **Will my monitor get real hardware brightness?** If it accepts DDC/CI over its connection, yes. Many
 monitors do over USB-C and DisplayPort; some docks and HDMI adapters block it. Either way you get a working
 slider.
+
+**My monitor is an Apple Studio Display. Do the keys work?** macOS already dims Apple displays with the
+brightness keys, so Prism leaves those presses to macOS.
 
 **Will a macOS update break it?** Possibly, for the parts built on private frameworks or Control Center's
 layout. Those controls then show as unavailable; everything else keeps working.

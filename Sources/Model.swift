@@ -40,6 +40,8 @@ final class Model: ObservableObject {
     @Published var linkMessage: String?
     @Published var keyboardMouseAvailable = false
     @Published var accessibilityTrusted = false
+    /// Prism is watching the brightness keys (Options › Advanced › Brightness Keys).
+    @Published var keysActive = false
     @Published var clamshellEnabled = false
     @Published var clamshellStatus: ClamshellKeeper.Status = .off
     @Published var clamshellMessage: String?
@@ -57,6 +59,8 @@ final class Model: ObservableObject {
     @Published var shortcutAvailable = true
     @Published var systemSleepMinutes = 0
     var onSettingsChange: ((PrismSettings, PrismSettings) -> Void)?
+    /// Shows the brightness bar where it's set to appear (after its position changes).
+    var onPreviewHUD: (() -> Void)?
     @Published var canSaturate: Set<CGDirectDisplayID> = []
     @Published var nativeWarmth: [CGDirectDisplayID: Double] = [:]
     @Published var following: Set<CGDirectDisplayID> = []
@@ -147,6 +151,7 @@ final class Model: ObservableObject {
         let pads = Sidecar.shared.devices()
         if pads != iPads { iPads = pads }
         setIfChanged(\.accessibilityTrusted, KeyboardMouseLink.isTrusted)
+        setIfChanged(\.keysActive, BrightnessKeys.shared.isRunning)
 
         setIfChanged(\.clamshellEnabled, ClamshellKeeper.shared.enabled)
         setIfChanged(\.clamshellStatus, ClamshellKeeper.shared.status)

@@ -665,14 +665,14 @@ struct OptionsPage: View {
                 PanelSwitch(isOn: model.launchAtLogin) { model.setLaunchAtLogin($0) }
             }
             .padding(.horizontal, 16).padding(.vertical, 6)
-            HeaderRow(title: "Advanced Settings", subtitle: "Battery limit, menu bar, shortcut, panel and more") {
+            HeaderRow(title: "Advanced Settings", subtitle: "Battery limit, brightness keys, menu bar, shortcut and more") {
                 model.page = .advanced
             }
             PanelDivider()
             SectionTitle(text: "Permissions")
             CheckRow(title: "Accessibility", subtitle: model.accessibilityTrusted
-                     ? "Allowed — used only to press “Link keyboard and mouse” in Control Center"
-                     : "Not allowed — needed for Keyboard & Mouse", checked: model.accessibilityTrusted) {
+                     ? "Allowed — used only for the brightness keys and to press “Link keyboard and mouse” in Control Center"
+                     : "Not allowed — needed for the brightness keys and Keyboard & Mouse", checked: model.accessibilityTrusted) {
                 KeyboardMouseLink.openAccessibilitySettings()
             }
             CheckRow(title: "Lid-closed helper", subtitle: model.clamshellHelperInstalled

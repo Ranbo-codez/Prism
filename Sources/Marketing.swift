@@ -40,6 +40,7 @@ extension Model {
         m.mirrorSourceID = builtIn
         m.linkState = .unlinked
         m.accessibilityTrusted = true
+        m.keysActive = true
         m.clamshellEnabled = true
         m.clamshellStatus = .active
         m.clamshellHelperInstalled = true
@@ -267,6 +268,30 @@ enum Marketing {
                 MenuBarSettings(model: custom)
             }
         }, size: size, to: dir + "/advanced.png")
+
+        // Brightness keys: the bar under the menu bar, and the settings for it.
+        let keys = demoModel(.advanced)
+        let bar = HUDLevel()
+        bar.level = 0.6875
+        save(ZStack(alignment: .topLeading) {
+            Wallpaper(variant: 2)
+            MenuBarStrip(prismX: 670, width: size.width)
+            GlassPanel(canvas: size, variant: 2, radius: BrightnessHUDView.size.height / 2) { BrightnessHUDView(state: bar) }
+                .offset(x: (size.width - BrightnessHUDView.size.width) / 2, y: 40)
+            Headline(eyebrow: "Brightness keys", title: "Lid closed.\nKeys still work.",
+                     text: "With the lid shut, your keyboard's brightness keys dim the monitor you're using. Each press glides one of sixteen steps, like the Mac's own screen, and a brightness bar in macOS's style fills along with it.")
+                .frame(width: 470, alignment: .leading)
+                .offset(x: 66, y: 196)
+            GlassPanel(canvas: size, variant: 2) {
+                PanelBody {
+                    VStack(alignment: .leading, spacing: 0) {
+                        DetailHeader(title: "Advanced Settings") {}
+                        KeySettings(model: keys)
+                    }
+                }
+            }
+            .offset(x: size.width - 66 - 320, y: 124)
+        }, size: size, to: dir + "/keys.png")
 
         let pad = demoModel(.iPad)
         save(feature(variant: 3, eyebrow: "Sidecar + Universal Control", title: "Your iPad,\nthree ways.",

@@ -80,6 +80,8 @@ struct AdvancedPage: View {
             PanelDivider()
             BrightnessSettings(model: model)
             PanelDivider()
+            KeySettings(model: model)
+            PanelDivider()
             MenuBarSettings(model: model)
             PanelDivider()
             PanelLayoutSettings(model: model)
@@ -154,6 +156,114 @@ struct BrightnessSettings: View {
             }
             Caption("How dark the picture goes with the slider all the way down.")
         }
+    }
+}
+
+struct KeySettings: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        let s = model.settings
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle(text: "Brightness Keys")
+            ChoiceChips(options: KeyControl.allCases.map { ($0, $0.label) }, selected: s.brightnessKeys) { v in
+                model.updateSettings { $0.brightnessKeys = v }
+            }
+            Caption(modeText(s.brightnessKeys))
+            if s.brightnessKeys != .off && !model.keysActive {
+                if model.accessibilityTrusted {
+                    Caption("Starting…")
+                } else {
+                    Caption("Prism needs Accessibility permission to see the brightness keys.", color: .orange)
+                    HoverRow(action: {
+                        KeyboardMouseLink.requestTrust()
+                        KeyboardMouseLink.openAccessibilitySettings()
+                    }) {
+                        Text("Open Accessibility Settings…").font(.system(size: 13))
+                    }
+                }
+            }
+            if s.brightnessKeys != .off {
+                Label13("Presses from dark to full")
+                ChoiceChips(options: PrismSettings.stepChoices.map { ($0, "\($0)") }, selected: s.keySteps) { v in
+                    model.updateSettings { $0.keySteps = v }
+                }
+                Caption(s.keySteps == 16 ? "16, as on your Mac's own screen. Hold ⌥⇧ for quarter steps."
+                                         : "Hold ⌥⇧ for quarter steps.")
+                SettingSwitch(title: "Change every monitor at once", subtitle: "Otherwise only the one the pointer is on",
+                              isOn: s.keysAllScreens) { v in model.updateSettings { $0.keysAllScreens = v } }
+                SettingSwitch(title: "Show the brightness bar", isOn: s.showBrightnessHUD) { v in
+                    model.updateSettings { $0.showBrightnessHUD = v }
+                }
+                if s.showBrightnessHUD {
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Where it appears").font(.system(size: 13))
+                            Text(s.hudPosition.label).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        PositionPicker(selected: s.hudPosition) { v in
+                            model.updateSettings { $0.hudPosition = v }
+                            model.onPreviewHUD?()
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
+                }
+            }
+        }
+    }
+
+    private func modeText(_ mode: KeyControl) -> String {
+        switch mode {
+        case .off: return "The brightness keys work as macOS sets them."
+        case .lidClosed: return "With the lid closed, your keyboard's brightness keys dim your monitor. With it open, they dim the Mac's own screen as usual."
+        case .always: return "The brightness keys dim the monitor the pointer is on. On the Mac's own screen or an Apple display, macOS handles them as usual."
+        }
+    }
+}
+
+/// A small screen with nine spots: click one to put the brightness bar there.
+struct PositionPicker: View {
+    let selected: HUDPosition
+    let onSelect: (HUDPosition) -> Void
+    static let size = CGSize(width: 136, height: 84)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        VStack(spacing: 0) {
+            Rectangle().fill(Color.primary.opacity(0.14)).frame(height: 7)   // the menu bar
+            VStack(spacing: 0) {
+                ForEach(0..<3, id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<3, id: \.self) { column in
+                            spot(HUDPosition.at(row: row, column: column))
+                        }
+                    }
+                }
+            }
+            .padding(4)
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(Color.primary.opacity(0.06))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
+    }
+
+    private func spot(_ p: HUDPosition) -> some View {
+        let on = p == selected
+        let align = Alignment(horizontal: [.leading, .center, .trailing][p.column], vertical: [.top, .center, .bottom][p.row])
+        return Button { onSelect(p) } label: {
+            Capsule()
+                .fill(on ? Color.accentColor : Color.primary.opacity(0.28))
+                .frame(width: on ? 34 : 14, height: on ? 8 : 4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: align)
+                .padding(3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(p.label)
+        .accessibilityLabel(p.label)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

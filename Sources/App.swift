@@ -35,6 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panel.isVisible ? self.closePanel() : self.showPanel(atPointer: self.model.settings.openOnClickedScreen)
         }
         HotKey.shared.register(PrismSettings.current.shortcut)
+        BrightnessKeys.shared.decide = { [weak self] in
+            guard let self else { return nil }
+            return BrightnessKeys.targets(model: self.model, settings: self.model.settings)
+        }
+        BrightnessKeys.shared.onPress = { [weak self] up, fine, targets in self?.brightnessKey(up: up, fine: fine, targets: targets) }
+        BrightnessKeys.shared.onStateChange = { [weak self] in self?.model.refresh() }
+        model.onPreviewHUD = { [weak self] in self?.previewHUD() }
         ExternalBrightness.shared.setDimFloor(PrismSettings.current.dimFloor)
         ExternalBrightness.shared.onChange = { [weak self] in self?.model.refresh() }
         ClamshellKeeper.shared.onChange = { [weak self] in self?.model.refresh(); self?.applyMenuBar() }
@@ -51,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UniversalControlStatus.shared.start()
         model.refreshDisplays()
         ClamshellKeeper.shared.start()
+        BrightnessKeys.shared.setEnabled(PrismSettings.current.brightnessKeys != .off)
         applyMenuBar()
 
         CGDisplayRegisterReconfigurationCallback({ _, flags, info in
@@ -127,38 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hosting.layer?.cornerCurve = .continuous
         hosting.layer?.masksToBounds = true
 
-        let container: NSView
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.cornerRadius = Self.cornerRadius
-            glass.contentView = hosting
-            // The glass is rounded, but on its own the window behind it is still a square: its shadow and the
-            // backdrop showed as dark square corners on dark backgrounds. A rounded, clipping container makes
-            // the window itself the panel's shape, so the shadow macOS draws from it is rounded too.
-            let clip = NSView()
-            clip.wantsLayer = true
-            clip.layer?.backgroundColor = NSColor.clear.cgColor
-            clip.layer?.cornerRadius = Self.cornerRadius
-            clip.layer?.cornerCurve = .continuous
-            clip.layer?.masksToBounds = true
-            glass.frame = clip.bounds
-            glass.autoresizingMask = [.width, .height]
-            clip.addSubview(glass)
-            container = clip
-        } else {
-            let fx = NSVisualEffectView()
-            fx.material = .popover
-            fx.blendingMode = .behindWindow
-            fx.state = .active
-            fx.wantsLayer = true
-            fx.layer?.cornerRadius = Self.cornerRadius
-            fx.layer?.cornerCurve = .continuous
-            fx.layer?.masksToBounds = true
-            hosting.frame = fx.bounds
-            fx.addSubview(hosting)
-            container = fx
-        }
-        panel.contentView = container
+        panel.contentView = roundedGlass(around: hosting, cornerRadius: Self.cornerRadius, fallback: .popover)
     }
 
     @objc private func statusItemClicked() {
@@ -188,6 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.shortcutAvailable = HotKey.shared.available
         }
         if old.dimFloor != new.dimFloor { ExternalBrightness.shared.setDimFloor(new.dimFloor) }
+        if old.brightnessKeys != new.brightnessKeys { BrightnessKeys.shared.setEnabled(new.brightnessKeys != .off) }
+        if !new.showBrightnessHUD { BrightnessHUD.shared.hide() }
         if old.softwareOnly != new.softwareOnly {
             ExternalBrightness.shared.reprobe()
             model.refreshDisplays()
@@ -204,6 +183,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         }
         applyMenuBar()
+    }
+
+    /// A brightness key for monitors Prism dims: glide each one a step and show the bar on the screen being changed.
+    private func brightnessKey(up: Bool, fine: Bool, targets: [CGDirectDisplayID]) {
+        BrightnessKeys.respond(up: up, fine: fine, targets: targets, model: model, settings: model.settings)
+        if model.settings.showLevelInMenuBar {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.applyMenuBar() }
+        }
+    }
+
+    /// Shows the bar where it's now set to appear, at the current level, after the position changes in settings.
+    private func previewHUD() {
+        let s = model.settings
+        guard s.showBrightnessHUD else { return }
+        let pointer = BrightnessKeys.displayUnderPointer()
+        let ids = model.externals.map(\.id)
+        guard let id = ids.first(where: { $0 == pointer }) ?? ids.first else { return }
+        BrightnessHUD.shared.show(level: ExternalBrightness.shared.value(id), on: pointer ?? id, position: s.hudPosition)
     }
 
     /// The menu bar icon: the chosen symbol, a dot while the lid hold is on, and optionally the brightness.

@@ -18,6 +18,16 @@ struct PrismSettings: Codable, Equatable {
     /// The darkest software dimming goes, as a fraction of full brightness.
     var dimFloor = 0.10
 
+    // Brightness keys
+    /// When the brightness keys dim monitors Prism controls.
+    var brightnessKeys = KeyControl.lidClosed
+    /// Presses from off to full brightness.
+    var keySteps = 16
+    /// Change every monitor at once, rather than the one the pointer is on.
+    var keysAllScreens = false
+    var showBrightnessHUD = true
+    var hudPosition = HUDPosition.topCenter
+
     // Menu bar
     var icon = "sun.max"
     var showLevelInMenuBar = false
@@ -35,6 +45,7 @@ struct PrismSettings: Codable, Equatable {
     static let key = "settings"
     static let batteryRange = 5...80
     static let floorRange = 0.02...0.40
+    static let stepChoices = [8, 16, 32]
 
     /// The settings in force; Model keeps this in step with what the panel shows.
     static var current = load()
@@ -65,6 +76,8 @@ extension PrismSettings {
         }
         read(.batteryLimit, &batteryLimit); read(.idleSleep, &idleSleep); read(.markLidHold, &markLidHold)
         read(.softwareOnly, &softwareOnly); read(.dimFloor, &dimFloor)
+        read(.brightnessKeys, &brightnessKeys); read(.keySteps, &keySteps); read(.keysAllScreens, &keysAllScreens)
+        read(.showBrightnessHUD, &showBrightnessHUD); read(.hudPosition, &hudPosition)
         read(.icon, &icon); read(.showLevelInMenuBar, &showLevelInMenuBar); read(.shortcut, &shortcut)
         read(.showAppearance, &showAppearance); read(.showIPad, &showIPad); read(.showLidClosed, &showLidClosed)
         read(.showMonitorDetails, &showMonitorDetails); read(.showPercentages, &showPercentages)
@@ -73,6 +86,7 @@ extension PrismSettings {
         batteryLimit = min(max(batteryLimit, Self.batteryRange.lowerBound), Self.batteryRange.upperBound)
         dimFloor = min(max(dimFloor, Self.floorRange.lowerBound), Self.floorRange.upperBound)
         if idleSleep < -1 { idleSleep = -1 }
+        if !Self.stepChoices.contains(keySteps) { keySteps = Self.defaults.keySteps }
         if !Self.icons.contains(where: { $0.symbol == icon }) { icon = Self.defaults.icon }
     }
 }

@@ -1,4 +1,5 @@
 import ColorSync
+import IOKit.hid
 import AppKit
 import SwiftUI
 
@@ -153,6 +154,310 @@ enum DevTools {
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/menubar-icons.png"))
         print("Wrote \(dir)/menubar-icons.png")
     }
+
+    /// Brightness keys: which monitor a press is for, the step sizes, the stored setting, and (when this copy of Prism
+    /// may use Accessibility) a live run: synthetic brightness keys must be taken by Prism, never reach macOS, step
+    /// the monitor under the pointer and show the bar on it. The monitor's brightness is put back afterwards.
+    @MainActor static func keysTest(dir: String?) {
+        var failures = 0
+        func check(_ ok: Bool, _ text: String) { print((ok ? "PASS  " : "FAIL  ") + text); if !ok { failures += 1 } }
+        typealias C = BrightnessKeys.Context
+        let a: CGDirectDisplayID = 10, b: CGDirectDisplayID = 11, mac: CGDirectDisplayID = 1, xdr: CGDirectDisplayID = 5, pad: CGDirectDisplayID = 20
+        func d(_ mode: KeyControl, lidOpen: Bool, pointer: CGDirectDisplayID?, _ ctl: [CGDirectDisplayID] = [10, 11], all: Bool = false) -> [CGDirectDisplayID]? {
+            BrightnessKeys.decide(C(mode: mode, builtInActive: lidOpen, pointer: pointer, controllable: ctl, native: [mac, xdr], allScreens: all))
+        }
+        check(d(.off, lidOpen: false, pointer: a) == nil, "Off: every press goes to macOS")
+        check(d(.lidClosed, lidOpen: true, pointer: a) == nil, "Lid closed mode, lid open: macOS keeps the keys")
+        check(d(.lidClosed, lidOpen: false, pointer: a) == [a], "Lid closed: the monitor under the pointer")
+        check(d(.lidClosed, lidOpen: false, pointer: b) == [b], "Lid closed: the other monitor when the pointer is there")
+        check(d(.lidClosed, lidOpen: false, pointer: pad) == [a], "Lid closed, pointer on an iPad: the first monitor")
+        check(d(.lidClosed, lidOpen: false, pointer: a, all: true) == [a, b], "Every monitor at once")
+        check(d(.lidClosed, lidOpen: false, pointer: xdr) == nil, "An Apple display under the pointer: macOS dims it")
+        check(d(.lidClosed, lidOpen: false, pointer: a, []) == nil, "No monitor Prism can dim: macOS keeps the keys")
+        check(d(.always, lidOpen: true, pointer: mac) == nil, "Always, pointer on the Mac's screen: macOS dims it")
+        check(d(.always, lidOpen: true, pointer: b) == [b], "Always, pointer on a monitor: that monitor")
+        check(d(.always, lidOpen: true, pointer: pad) == nil, "Always, pointer on an iPad, lid open: macOS dims the Mac")
+        check(d(.always, lidOpen: true, pointer: mac, all: true) == nil, "Every monitor at once still leaves the Mac's screen to macOS")
+
+        let st = BrightnessKeys.step
+        check(st(0.5, true, 16, false) == 0.5625 && st(0.5, false, 16, false) == 0.4375, "One press is a sixteenth")
+        check(st(0.53, true, 16, false) == 0.5625 && st(0.53, false, 16, false) == 0.5, "Between steps, a press lands on the next step")
+        check(st(1, true, 16, false) == 1 && st(0, false, 16, false) == 0, "Stops at full and at dark")
+        check(st(0.5, true, 16, true) == 0.515625, "⌥⇧ moves a quarter step")
+        check(st(0.5, false, 8, false) == 0.375 && st(0.5, true, 32, false) == 0.53125, "8 and 32 steps")
+        var level = 0.0
+        for _ in 0..<16 { level = st(level, true, 16, false) }
+        check(level == 1, "16 presses go from dark to full")
+
+        func decode(_ json: String) -> PrismSettings? { try? JSONDecoder().decode(PrismSettings.self, from: Data(json.utf8)) }
+        let old = decode(#"{"batteryLimit":30}"#)
+        check(old?.brightnessKeys == .lidClosed && old?.keySteps == 16 && old?.showBrightnessHUD == true && old?.hudPosition == .topCenter,
+              "Settings saved by Prism 1.1 get the brightness-key defaults")
+        let odd = decode(#"{"brightnessKeys":"sometimes","keySteps":7,"hudPosition":"left"}"#)
+        check(odd?.brightnessKeys == .lidClosed && odd?.keySteps == 16 && odd?.hudPosition == .topCenter, "Unknown stored values fall back to defaults")
+        check(decode(#"{"hudPosition":"bottomRight"}"#)?.hudPosition == .bottomRight && decode(#"{"hudPosition":"center"}"#)?.hudPosition == .center,
+              "Every bar position is stored by name")
+        var s = PrismSettings.defaults
+        s.brightnessKeys = .always; s.keySteps = 32; s.keysAllScreens = true; s.hudPosition = .bottomCenter
+        let round = (try? JSONEncoder().encode(s)).flatMap { try? JSONDecoder().decode(PrismSettings.self, from: $0) }
+        check(round == s, "Brightness-key settings survive saving and loading")
+
+        let screen = NSRect(x: 0, y: 0, width: 1920, height: 1055)
+        let tr = BrightnessHUD.frame(in: screen, position: .topRight)
+        check(tr.maxX <= screen.maxX - 8 && tr.maxY <= screen.maxY - 6 && tr.size == BrightnessHUDView.size, "The bar sits inside the top-right corner")
+        check(abs(BrightnessHUD.frame(in: screen, position: .topCenter).midX - screen.midX) < 1, "Top centre is centred")
+        let frames = HUDPosition.allCases.map { BrightnessHUD.frame(in: screen, position: $0) }
+        check(frames.allSatisfy { screen.contains($0) } && Set(frames.map { "\($0.minX),\($0.minY)" }).count == 9,
+              "All nine positions are on screen and in different places")
+        check(HUDPosition.allCases.allSatisfy { HUDPosition.at(row: $0.row, column: $0.column) == $0 } && HUDPosition.at(row: 1, column: 1) == .center,
+              "The position picker's grid maps to the right spots")
+
+        // The glide, on a made-up display: in-between levels, no overshoot, lands exactly, and redirects smoothly.
+        let glide = BrightnessGlide.shared
+        var seen: [Double] = []
+        glide.go(9999, from: 0.5, to: 0.4375) { seen.append($0) }
+        spin(0.05)
+        let early = seen.last ?? 0.5
+        check(early < 0.5 && early > 0.4375, String(format: "A step glides: %.3f on the way from 0.500 to 0.438", early))
+        glide.go(9999, from: early, to: 0.375) { seen.append($0) }   // a second press mid-glide
+        spin(0.5)
+        check(seen.last == 0.375 && !glide.isGliding, "A second press mid-glide carries on to the new level and lands on it exactly")
+        check(zip(seen, seen.dropFirst()).allSatisfy { $1 <= $0 } && (seen.min() ?? 0) >= 0.375,
+              "Never jumps back or overshoots on the way (\(seen.count) frames)")
+        check(seen.count >= 8, "Enough frames to look smooth (\(seen.count) in the glide)")
+
+        if let dir {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            for (name, value) in [("full", 1.0), ("half", 0.5), ("quarter-step", 0.296875), ("dark", 0.0)] {
+                let state = HUDLevel(); state.level = value
+                let size = BrightnessHUDView.size
+                let view = ZStack {
+                    Color(white: 0.11)
+                    Capsule().fill(Color(red: 0.34, green: 0.35, blue: 0.38))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                        .frame(width: size.width, height: size.height)
+                    BrightnessHUDView(state: state)
+                }
+                .frame(width: size.width + 40, height: size.height + 40)
+                .environment(\.colorScheme, .dark)
+                let r = ImageRenderer(content: view); r.scale = 1
+                if let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: "\(dir)/hud-\(name).png"))
+                }
+            }
+            print("Wrote the bar at four levels to \(dir)")
+        }
+
+        live: do {
+            guard AXIsProcessTrusted() else { print("SKIP  live keys: this copy of Prism isn't allowed to use Accessibility"); break live }
+            let model = Model()
+            model.refreshDisplays()
+            spin(3)   // let the monitor's DDC check finish
+            var settings = PrismSettings.defaults
+            settings.brightnessKeys = .always
+            let keys = BrightnessKeys.shared
+            keys.decide = { BrightnessKeys.targets(model: model, settings: settings) }
+            var presses: [(Bool, [CGDirectDisplayID])] = []
+            keys.onPress = { up, fine, targets in
+                presses.append((up, targets))
+                BrightnessKeys.respond(up: up, fine: fine, targets: targets, model: model, settings: settings)
+            }
+            keys.setEnabled(true)
+            check(keys.isRunning, "The brightness-key tap starts")
+            guard let target = BrightnessKeys.targets(model: model, settings: settings)?.first else {
+                print("SKIP  live keys: no monitor Prism dims is under the pointer"); keys.setEnabled(false); break live
+            }
+            // A second tap behind Prism's (changing nothing) sees only what Prism lets through to macOS.
+            var leaked = 0
+            let watcher = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
+                                            eventsOfInterest: BrightnessKeys.eventMask,
+                                            callback: { _, type, event, info in
+                if let info, BrightnessKeys.brightnessKey(type, event) != nil { info.assumingMemoryBound(to: Int.self).pointee += 1 }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: &leaked)
+            if let watcher {
+                CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, watcher, 0), .commonModes)
+                CGEvent.tapEnable(tap: watcher, enable: true)
+            }
+            func press(_ code: Int) {
+                for down in [true, false] {
+                    let flags = down ? 0xA00 : 0xB00
+                    let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
+                                               timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | flags, data2: -1)
+                    e?.cgEvent?.post(tap: .cghidEventTap)
+                }
+                spin(0.5)
+            }
+            /// The form a Magic Keyboard sends on macOS 27: key presses with codes 144 / 145 and the fn flag.
+            func postKey(_ key: Int64) {
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down)
+                    e?.flags = .maskSecondaryFn
+                    e?.post(tap: .cghidEventTap)
+                }
+            }
+            func pressKey(_ key: Int64) { postKey(key); spin(0.5) }
+            let before = ExternalBrightness.shared.value(target)
+            let taken = keys.taken
+            press(BrightnessKeys.downCode)
+            let afterDown = ExternalBrightness.shared.value(target)
+            check(keys.taken == taken + 1 && presses.count == 1 && presses.first?.0 == false, "A brightness-down press reaches Prism once")
+            check(abs(afterDown - BrightnessKeys.step(from: before, up: false, steps: 16, fine: false)) < 0.0001,
+                  String(format: "The monitor under the pointer steps down (%.0f%% → %.0f%%)", before * 100, afterDown * 100))
+            let screen = NSScreen.screens.first { BrightnessKeys.screenID($0) == target }
+            check(BrightnessHUD.shared.isVisible && screen.map { $0.frame.contains(BrightnessHUD.shared.frame ?? .zero) } == true,
+                  "The brightness bar shows on that monitor")
+            if let screen, let f = BrightnessHUD.shared.frame {
+                check(abs(f.midX - screen.visibleFrame.midX) < 1 && f.maxY > screen.visibleFrame.midY, "…at the top centre, where it now appears by default")
+            }
+            check(abs(BrightnessHUD.shared.level - afterDown) < 0.0001, "The bar's fill ends at the new level")
+            press(BrightnessKeys.upCode)
+            check(presses.count == 2 && presses.last?.0 == true, "A brightness-up press reaches Prism")
+            check(abs(ExternalBrightness.shared.value(target) - BrightnessKeys.step(from: afterDown, up: true, steps: 16, fine: false)) < 0.0001,
+                  "…and steps it back up")
+            let level = ExternalBrightness.shared.value(target)
+            pressKey(BrightnessKeys.downKey)
+            let keyDown = ExternalBrightness.shared.value(target)
+            check(presses.count == 3 && presses.last?.0 == false && abs(keyDown - BrightnessKeys.step(from: level, up: false, steps: 16, fine: false)) < 0.0001,
+                  String(format: "Brightness down sent as key code 145, as a Magic Keyboard does, steps it down (%.0f%% → %.0f%%)", level * 100, keyDown * 100))
+            pressKey(BrightnessKeys.upKey)
+            check(presses.count == 4 && presses.last?.0 == true && abs(ExternalBrightness.shared.value(target) - BrightnessKeys.step(from: keyDown, up: true, steps: 16, fine: false)) < 0.0001,
+                  "Brightness up sent as key code 144 steps it back up")
+            // Smoothness on the real monitor: in-between levels while it glides, and quick presses add up exactly.
+            let start = ExternalBrightness.shared.value(target)
+            postKey(BrightnessKeys.downKey)
+            spin(0.06)
+            let midway = ExternalBrightness.shared.value(target)
+            let oneDown = BrightnessKeys.step(from: start, up: false, steps: 16, fine: false)
+            check(midway < start && midway > oneDown, String(format: "The monitor glides between steps (%.1f%% partway from %.1f%% to %.1f%%)", midway * 100, start * 100, oneDown * 100))
+            postKey(BrightnessKeys.downKey); postKey(BrightnessKeys.downKey)
+            spin(0.7)
+            var expected = start
+            for _ in 0..<3 { expected = BrightnessKeys.step(from: expected, up: false, steps: 16, fine: false) }
+            check(abs(ExternalBrightness.shared.value(target) - expected) < 0.0001,
+                  String(format: "Three quick presses land exactly three steps down (%.0f%% → %.0f%%)", start * 100, expected * 100))
+            check(abs(BrightnessHUD.shared.level - expected) < 0.0001, "…and the bar follows the monitor to the same level")
+            for _ in 0..<3 { postKey(BrightnessKeys.upKey) }
+            spin(0.7)
+            check(abs(ExternalBrightness.shared.value(target) - start) < 0.0001, "Three quick presses back up return it exactly")
+            if watcher != nil { check(leaked == 0, "macOS never saw the presses Prism took (\(leaked) got through)") }
+            else { print("SKIP  couldn't watch what reaches macOS") }
+            spin(BrightnessHUD.visibleFor + 0.6)
+            check(!BrightnessHUD.shared.isVisible, "The bar fades away by itself")
+
+            // Off: the keys go straight to macOS. Only tried with the lid closed, where macOS has no screen of its own to dim.
+            if !BrightnessKeys.builtInActive(), watcher != nil {
+                settings.brightnessKeys = .off
+                let seen = leaked
+                let pressesBefore = presses.count
+                press(BrightnessKeys.downCode); press(BrightnessKeys.upCode)
+                pressKey(BrightnessKeys.downKey); pressKey(BrightnessKeys.upKey)
+                check(leaked == seen + 8 && presses.count == pressesBefore, "With the keys off, presses of both kinds go on to macOS untouched (\(leaked - seen) of 8 seen)")
+            }
+            keys.setEnabled(false)
+            check(!keys.isRunning, "The tap stops when the setting is off")
+            model.setExternalBrightness(target, before)
+            spin(0.6)
+            check(abs(ExternalBrightness.shared.value(target) - before) < 0.0001, String(format: "Brightness put back to %.0f%%", before * 100))
+        }
+        print(failures == 0 ? "All brightness-key checks passed" : "\(failures) check(s) failed")
+    }
+
+    /// Sends one simulated brightness key (down and up), as a keyboard would. Run with `open` so Prism's own
+    /// Accessibility permission applies.
+    static func postBrightness(up: Bool) {
+        let code = up ? BrightnessKeys.upCode : BrightnessKeys.downCode
+        for down in [true, false] {
+            let flags = down ? 0xA00 : 0xB00
+            let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
+                                       timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | flags, data2: -1)
+            e?.cgEvent?.post(tap: .cghidEventTap)
+        }
+        print("Posted brightness \(up ? "up" : "down") (trusted: \(AXIsProcessTrusted()))")
+    }
+
+    /// For diagnosing keys that don't reach Prism: logs what special keys send, at the HID level and the session
+    /// level, for `seconds`. Ordinary typing is never logged: letters, digits and punctuation show only as
+    /// "ordinary key". Run with `open` so Prism's own Accessibility permission applies.
+    static func watchKeys(seconds: Double) {
+        func out(_ line: String) {
+            let stamp = String(format: "%.2f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))
+            FileHandle.standardOutput.write(Data("\(stamp) \(line)\n".utf8))
+        }
+        out("watching for \(Int(seconds)) s; trusted: \(AXIsProcessTrusted())")
+        let mask = (CGEventMask(1) << CGEventMask(BrightnessKeys.systemDefined)) | (CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue))
+            | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue)) | (CGEventMask(1) << CGEventMask(CGEventType.flagsChanged.rawValue))
+        for (level, where_) in [(CGEventTapLocation.cghidEventTap, "hid"), (.cgSessionEventTap, "session")] {
+            let label = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+            label.pointee = where_ == "hid" ? 0 : 1
+            guard let tap = CGEvent.tapCreate(tap: level, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+                                              callback: { _, type, event, info in
+                let place = info?.assumingMemoryBound(to: Int.self).pointee == 0 ? "hid    " : "session"
+                let fn = event.flags.contains(.maskSecondaryFn) ? " fn" : ""
+                var line: String?
+                switch type {
+                case .keyDown, .keyUp:
+                    let code = event.getIntegerValueField(.keyboardEventKeycode)
+                    let name = DevTools.keyNames[code].map { "\($0) [keycode \(code)]" } ?? "ordinary key"
+                    let rep = event.getIntegerValueField(.keyboardEventAutorepeat) == 1 ? " repeat" : ""
+                    line = "\(place) \(type == .keyDown ? "keyDown" : "keyUp  ") \(name)\(fn)\(rep)"
+                case .flagsChanged:
+                    let code = event.getIntegerValueField(.keyboardEventKeycode)
+                    line = "\(place) modifier \(DevTools.keyNames[code] ?? "keycode \(code)") flags=0x\(String(event.flags.rawValue, radix: 16))"
+                default:
+                    if type.rawValue == BrightnessKeys.systemDefined, let ns = NSEvent(cgEvent: event) {
+                        if ns.subtype.rawValue == 7 { break }   // mouse buttons
+                        let code = (ns.data1 & 0xFFFF_0000) >> 16, state = (ns.data1 & 0xFF00) >> 8
+                        line = "\(place) system-defined subtype=\(ns.subtype.rawValue) code=\(code) state=0x\(String(state, radix: 16)) data1=0x\(String(ns.data1, radix: 16)) data2=\(ns.data2)\(fn)"
+                    } else if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                        line = "\(place) tap disabled (\(type.rawValue))"
+                    }
+                }
+                if let line {
+                    let stamp = String(format: "%.2f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))
+                    FileHandle.standardOutput.write(Data("\(stamp) \(line)\n".utf8))
+                }
+                return Unmanaged.passUnretained(event)   // never changes or holds anything
+            }, userInfo: label) else { out("couldn't create the \(where_) tap"); continue }
+            CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            out("\(where_) tap ready")
+        }
+        // Did macOS itself react? New on-screen windows (such as its own brightness bar), by owner and size only.
+        func overlays() -> Set<String> {
+            let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+            return Set(list.compactMap { w in
+                guard let layer = w[kCGWindowLayer as String] as? Int, layer > 0,
+                      let owner = w[kCGWindowOwnerName as String] as? String, !["Wallpaper", "WindowManager", "Prism"].contains(owner),
+                      let b = w[kCGWindowBounds as String] as? [String: Any] else { return nil }
+                return "\(owner) layer \(layer) \(b["Width"] ?? "?")×\(b["Height"] ?? "?") at \(b["X"] ?? "?"),\(b["Y"] ?? "?")"
+            })
+        }
+        var known = overlays()
+        let poll = Timer(timeInterval: 0.1, repeats: true) { _ in
+            let now = overlays()
+            for w in now.subtracting(known) { out("window appeared: \(w)") }
+            known = now
+        }
+        RunLoop.main.add(poll, forMode: .common)
+        // Raw keyboard reports need Input Monitoring. Only report whether Prism has it; never ask for it here.
+        let access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
+        out("Input Monitoring for Prism: \(access == kIOHIDAccessTypeGranted ? "granted" : access == kIOHIDAccessTypeDenied ? "denied" : "not asked")")
+        spin(seconds)
+        poll.invalidate()
+        out("done")
+    }
+
+    /// Function, arrow, media and modifier keys. Any other key is reported only as "ordinary key".
+    static let keyNames: [Int64: String] = [
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10",
+        103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
+        144: "brightness up", 145: "brightness down", 160: "Mission Control", 131: "Launchpad", 130: "Dashboard",
+        176: "Dictation", 177: "Spotlight", 178: "Do Not Disturb", 179: "Globe", 63: "fn", 57: "caps lock",
+        55: "command", 54: "right command", 56: "shift", 60: "right shift", 58: "option", 61: "right option",
+        59: "control", 62: "right control", 123: "left arrow", 124: "right arrow", 125: "down arrow", 126: "up arrow",
+        53: "escape",
+    ]
 
     /// Settings stored by other versions decode safely. Doesn't read or write Prism's real preferences.
     static func settingsTest() {

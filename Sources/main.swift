@@ -24,6 +24,16 @@ if arguments.contains("--post-toggle") {
 if arguments.contains("--selftest-scroll") {
     MainActor.assumeIsolated { DevTools.scrollTest() }; exit(0)
 }
+if let dir = argument(after: "--post-brightness") {
+    DevTools.postBrightness(up: dir == "up"); exit(0)
+}
+if let secs = argument(after: "--watch-keys").flatMap(Double.init) {
+    MainActor.assumeIsolated { DevTools.watchKeys(seconds: secs) }; exit(0)
+}
+if arguments.contains("--selftest-keys") {
+    let dir = argument(after: "--selftest-keys").flatMap { $0.hasPrefix("--") ? nil : $0 }
+    MainActor.assumeIsolated { DevTools.keysTest(dir: dir) }; exit(0)
+}
 if arguments.contains("--selftest-settings") {
     MainActor.assumeIsolated { DevTools.settingsTest() }; exit(0)
 }
