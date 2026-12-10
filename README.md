@@ -8,7 +8,8 @@
   <b>Every display setting on your Mac, one click away.</b><br>
   A native menu-bar panel for brightness, Dark Mode, Night Shift, True Tone, reference presets, colour profiles,<br>
   monitor identification, brightness keys for any monitor, iPad Sidecar and Universal Control, and running with the<br>
-  lid closed on battery. Updates install in one click, and you can go back to any earlier version.
+  lid closed on battery. Updates install in one click, and you can go back to any earlier version.<br>
+  It can even look like any Mac since 1984.
 </p>
 
 <p align="center">
@@ -202,6 +203,34 @@ has no shortcut of its own for ⇧ + brightness, so that needs nothing paused.) 
 your saved settings don't change. If you've switched macOS's F14 / F15 brightness shortcut off to use those
 keys for something else, Prism leaves them alone too.
 
+### 🕰️ Every Mac since 1984
+
+<p align="center"><img src="docs/looks.png" width="880" alt="Seven Prism panels side by side, each showing the same brightness sliders, buttons and switches in a different look: Macintosh (1984) in black and white, Platinum (Mac OS 8 and 9) in grey with bevels, Aqua (10.0 to 10.4) with pinstripes and blue gel buttons, Leopard (10.5 to 10.9), Yosemite (10.10 to 10.15), Big Sur (macOS 11 to 15) and Liquid Glass (macOS 26 on)"></p>
+
+Prism can look like the Mac you grew up with. **Options › Advanced Settings › Look** has two choices:
+
+- **Panel**: Prism's menu as the first Macintosh (1984), Mac OS 8 and 9 (Platinum), Mac OS X 10.0 to 10.4
+  (Aqua), 10.5 to 10.9 (Leopard), OS X 10.10 to macOS 10.15 (Yosemite), macOS 11 to 15 (Big Sur) or macOS 26
+  and later (Liquid Glass). Every control is redrawn for its years: sliders, switches, buttons, check boxes,
+  choice rows, the highlight under the pointer, dividers, fonts, corners and shadows.
+- **Brightness bar**: the bar the brightness keys show, as Aqua's dark square (Mac OS X up to 10.9), the
+  frosted square of OS X 10.10 to macOS 15, the Display pop-up of macOS 26 to 27.1 (Tahoe) or the bar of
+  macOS 27.2 and later. Picking one shows it on screen for a moment.
+- **Keep them matched** (on at first) moves the other look to the same years when you pick one. Turn it off
+  to mix them: a Platinum panel with the macOS 27 bar, say.
+- Both start on **Automatic**, which follows your macOS, so nothing changes until you pick a look. On macOS 26
+  and later that's Liquid Glass; on macOS 14 and 15, the Big Sur panel and the frosted square.
+
+<p align="center"><img src="docs/bars.png" width="880" alt="Six brightness bars, each about two-thirds full: Aqua's dark see-through square with a white sun and a row of blocks, Yosemite's frosted square with an outlined sun, a black-and-white Macintosh bar with a double frame, a grey Platinum bar with lavender segments, Tahoe's Display pop-up with a slider, and macOS 27's capsule with a sun and segments"></p>
+
+**What's measured and what's new.** The bars of OS X 10.10 to macOS 15, macOS 26 and macOS 27 were measured
+from the real ones (size, sun, segments), Aqua's from photos of the time. The first Macintosh and Mac OS 8
+and 9 had no brightness bar on screen, so Prism's bars for them are new, drawn in the style of their day.
+Everything is drawn by Prism: no Apple artwork or fonts are included. The classic panels use fonts that come
+with every Mac (Silom in place of Chicago, Krungthep in place of Charcoal, plus Geneva and Lucida Grande), so
+they're close to the originals rather than pixel copies. The classic looks are light only, as those systems
+were; Yosemite, Big Sur and Liquid Glass follow Dark Mode.
+
 ### 🔄 Updates, and going back
 
 <p align="center"><img src="docs/updates.png" width="880" alt="An Update available box at the top of the Prism panel, above the display sliders: Prism 1.4.0, you have 1.3.0, What's new, with Ignore and Install buttons"></p>
@@ -210,7 +239,7 @@ From 1.3 on, Prism keeps itself up to date:
 
 - When a new version comes out, a small **Update available** box appears at the top of the panel. Click
   **Install** and Prism downloads it, checks it, swaps it in and restarts in a second or two, or click
-  **Ignore** to hide the box until the next version. (The picture shows an example: 1.4 isn't out yet.)
+  **Ignore** to hide the box until the next version.
 - Turn on **Install updates automatically** and Prism installs new versions by itself, once the panel is
   closed and you've been away from the Mac for two minutes. It's off unless you turn it on.
 - You can turn the box off, or turn off update checks altogether, in **Options › Updates**.
@@ -249,6 +278,9 @@ it has quit before it moves the old copy aside and the new one in, and puts the 
 | Presses from dark to full | 8, 16 (default) or 32 |
 | Brightness keys change | the monitor under the pointer, or every monitor at once |
 | Brightness bar | on or off; any of nine spots on the screen (default top centre) |
+| Panel look | Automatic (your macOS), Macintosh, Platinum, Aqua, Leopard, Yosemite, Big Sur or Liquid Glass |
+| Brightness bar look | Automatic (your macOS), Macintosh, Platinum, Aqua, Yosemite, Tahoe or macOS 27 |
+| Keep the two looks matched | on (default) or off |
 | Keyboard shortcut to open Prism | off, ⌃⌥P, ⌃⌥⌘P or ⌃⌥D (no permission needed) |
 | What the panel shows | Dark Mode / Night Shift / True Tone, iPad, Lid Closed on Battery, monitor details, brightness percentages |
 | Where the panel opens | the screen you clicked, or the main display |
@@ -273,6 +305,7 @@ Settings** undoes the lot.
 | Brightness keys for third-party monitors, with a brightness bar | — | ✓ |
 | Battery limit and idle time for lid-closed use | — | ✓ |
 | Keyboard shortcut, menu bar icon and panel layout | — | ✓ |
+| The panel and brightness bar in the style of any Mac since 1984 | — | ✓ |
 | Extend or mirror to iPad | ✓ | ✓ and choose which display to mirror |
 | Link keyboard and mouse to iPad | ✓ | ✓ |
 | Lid closed on battery | — | ✓ |
@@ -430,6 +463,7 @@ shows as unavailable instead of crashing. This is also why Prism can't be on the
 | Advanced settings | Stored as one value in Prism's preferences; unknown or out-of-range values fall back safely | ✅ decoding, ranges and the battery-limit rules tested; all three shortcuts register and all six icons draw on macOS 27 |
 | Panel size and scrolling | Every page keeps the home page's height and scrolls | ✅ checked live through Accessibility: same size on the monitor page, scrolls to the end |
 | Brightness keys | Special keys (brightness, volume, media) through a Quartz event tap that asks for nothing else; key codes 144 / 145, F14 / F15 or two keys you pick through macOS's hot-key API (`RegisterEventHotKey`). Held only while the pointer is on a monitor Prism dims, or the lid is closed; macOS's own brightness shortcuts for those keys (SkyLight's symbolic hot keys) are paused meanwhile. ⇧ + a key is held whenever the keys are on, and steps every screen: monitors as usual, the Mac's own screen and Apple displays through macOS's DisplayServices. The bar is Prism's own glass window | ✅ simulated presses of all three kinds on macOS 27, lid open: the monitor under the pointer steps a sixteenth, gliding, and the Mac's screen doesn't move; ⌥⇧ quarter steps; ⇧ steps the monitor and the Mac's screen together, one step each, with the pointer on either (macOS doesn't also act on it); a held key repeats and stops when let go; quick presses add up exactly; when the keys aren't for a monitor, plain presses go back to macOS; your own keys (⌃⌥↑ / ⌃⌥↓) work and a clash with another app is reported; Prism's tap asks for special keys only. ✅ a real keyboard that sends special keys, lid open: the monitor under the pointer dims and the Mac's screen doesn't. Key codes 144 / 145 and F14 / F15 are checked with simulated presses only |
+| Looks | Each control draws itself for the chosen look; the panel's window shape, material and shadow change with it. Fonts that come with macOS; no Apple artwork | ✅ the look rules (defaults, keeping them matched, a look from a newer version) self-tested; every look drawn from the real views, compared side by side and reviewed on macOS 27. ⚠️ Automatic on macOS 14 and 15 (the Big Sur panel and the frosted square) hasn't been run on those versions |
 | Follow built-in brightness | Reads the built-in level and scales the monitor to match | ⚠️ not yet tested |
 | Extend / Mirror to iPad | SidecarCore, plus CoreGraphics mirroring (public API) | ✅ connect, extend, mirror, back to extend, disconnect |
 | Link keyboard and mouse | Control Center's switch, through Accessibility; state from Universal Control's own system notifications | ✅ linking. The new state display is awaiting a check |
@@ -453,7 +487,10 @@ instead, which hands Prism those keys alone and needs no permission.
 - `--selftest-write` flips each setting, checks it took and puts it back.
 - `--selftest-warmth` applies a warm white to each monitor, measures it and restores it.
 - `--selftest-picture` checks the saturation profiles and the tone curve on each monitor, then restores it.
-- `--selftest-settings` checks the Advanced settings (no real settings are read or changed).
+- `--selftest-settings` checks the Advanced settings, including the looks (no real settings are read or
+  changed).
+- `--render-looks <folder>` draws every panel look and bar look from the real views with made-up data, for
+  comparing them side by side.
 - `--selftest-scroll` opens the panel, goes to a monitor's page and scrolls it (run it with `open`, so
   Prism's own Accessibility permission applies).
 - `--selftest-keys` checks which monitor each press is for, the step sizes and the key settings, then (run

@@ -187,13 +187,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hosting = NSHostingView(rootView: RootView(model: model))
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
-        // Clip everything (scroll view, scroll bar) to the panel's rounded shape, so no square corner pokes out.
         hosting.wantsLayer = true
-        hosting.layer?.cornerRadius = Self.cornerRadius
-        hosting.layer?.cornerCurve = .continuous
-        hosting.layer?.masksToBounds = true
+        applyPanelLook()
+    }
 
-        panel.contentView = roundedGlass(around: hosting, cornerRadius: Self.cornerRadius, fallback: .popover)
+    private var panelLook: PanelStyle?
+
+    /// The panel window for the chosen look: Liquid Glass today, frosted for Yosemite and Big Sur, and for the
+    /// older looks a see-through window whose surface, edges and shadow the content draws itself.
+    private func applyPanelLook() {
+        let look = model.settings.panelStyle.resolved
+        guard look != panelLook, let panel, let hosting else { return }
+        panelLook = look
+        hosting.removeFromSuperview()
+        let radius: CGFloat
+        switch look {
+        case .glass: radius = Self.cornerRadius
+        case .bigSur: radius = 12
+        case .yosemite: radius = 5
+        default: radius = 0
+        }
+        // Clip everything (scroll view, scroll bar) to the panel's rounded shape, so no square corner pokes out.
+        hosting.layer?.cornerRadius = radius
+        hosting.layer?.cornerCurve = .continuous
+        hosting.layer?.masksToBounds = radius > 0
+        panel.hasShadow = look != .macintosh && look != .platinum      // those draw a one-point shadow of their own
+        panel.appearance = look.forcesLight ? NSAppearance(named: .aqua) : nil
+        switch look {
+        case .glass: panel.contentView = roundedGlass(around: hosting, cornerRadius: radius, fallback: .popover)
+        case .bigSur, .yosemite:
+            let fx = roundedFrost(around: hosting, cornerRadius: radius)
+            (fx as? NSVisualEffectView)?.material = look == .yosemite ? .menu : .popover
+            panel.contentView = fx
+        default: panel.contentView = clearBacking(around: hosting)
+        }
+        if panel.isVisible { refreshShadow() }
     }
 
     @objc private func statusItemClicked() {
@@ -228,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || old.upKeyCombo != new.upKeyCombo || old.downKeyCombo != new.downKeyCombo { configureKeys() }
         else if old.keysAllScreens != new.keysAllScreens { BrightnessKeys.shared.update() }
         if !new.showBrightnessHUD { BrightnessHUD.shared.hide() }
+        if old.panelStyle != new.panelStyle { applyPanelLook() }
         if old.softwareOnly != new.softwareOnly {
             ExternalBrightness.shared.reprobe()
             model.refreshDisplays()
@@ -254,14 +283,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Shows the bar where it's now set to appear, at the current level, after the position changes in settings.
+    /// Shows the bar where it's now set to appear, at the current level, after its position or look changes in settings.
     private func previewHUD() {
         let s = model.settings
         guard s.showBrightnessHUD else { return }
         let pointer = BrightnessKeys.displayUnderPointer()
         let ids = model.externals.map(\.id)
-        guard let id = ids.first(where: { $0 == pointer }) ?? ids.first else { return }
-        BrightnessHUD.shared.show(level: ExternalBrightness.shared.value(id), on: pointer ?? id, position: s.hudPosition)
+        if let id = ids.first(where: { $0 == pointer }) ?? ids.first {
+            BrightnessHUD.shared.show(level: ExternalBrightness.shared.value(id), on: pointer ?? id, position: s.hudPosition)
+        } else if let b = model.builtIn, let level = BuiltInBrightness.get(b.id) {
+            BrightnessHUD.shared.show(level: level, on: pointer ?? b.id, position: s.hudPosition)   // no monitor: show it on the Mac
+        }
     }
 
     /// The menu bar icon: the chosen symbol, a dot while the lid hold is on, and optionally the brightness.

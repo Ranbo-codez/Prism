@@ -342,6 +342,8 @@ enum Marketing {
             }
         }, size: size, to: dir + "/lid.png")
 
+        renderLooks(to: dir)
+
         // Social preview (GitHub's recommended 1280 × 640).
         let social = CGSize(width: 1280, height: 640)
         let soc = demoModel(.main)
@@ -369,6 +371,78 @@ enum Marketing {
     }
 
     /// The real releases (with their real dates), plus an example future one for the update box.
+    /// Looks: all seven panel looks side by side, and every brightness bar look.
+    @MainActor
+    static func renderLooks(to dir: String) {
+        let styles = PanelStyle.allCases.filter { $0 != .automatic }
+        let short: [PanelStyle: String] = [.macintosh: "1984", .platinum: "Mac OS 8 and 9", .aqua: "10.0 to 10.4",
+                                           .leopard: "10.5 to 10.9", .yosemite: "10.10 to 10.15", .bigSur: "macOS 11 to 15",
+                                           .glass: "macOS 26 on"]
+        let models = styles.map { style -> Model in
+            let m = demoModel(.main)
+            m.settings.choosePanel(style)
+            return m
+        }
+        // Each panel at its own natural height, measured once.
+        let heights = models.map { m -> CGFloat in
+            let r = ImageRenderer(content: RootView(model: m).frame(width: 320).fixedSize(horizontal: false, vertical: true))
+            return r.cgImage.map { CGFloat($0.height) } ?? 600
+        }
+        let scale: CGFloat = 0.385, gap: CGFloat = 12
+        let tileWidth = 320 * scale
+        let rowWidth = CGFloat(styles.count) * tileWidth + CGFloat(styles.count - 1) * gap
+        let top: CGFloat = 290
+        save(ZStack(alignment: .topLeading) {
+            Wallpaper(variant: 3)
+            VStack(spacing: 12) {
+                Text("LOOKS").font(.system(size: 13, weight: .bold)).tracking(2)
+                    .foregroundStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.75, blue: 1), Color(red: 0.95, green: 0.6, blue: 1)],
+                                                    startPoint: .leading, endPoint: .trailing))
+                Text("Every Mac since 1984.").font(.system(size: 46, weight: .bold)).tracking(-1).foregroundStyle(.white)
+                Text("Dress Prism's panel and its brightness bar as the first Macintosh, Mac OS 8 and 9, Aqua, Leopard, Yosemite, Big Sur or Liquid Glass. Automatic follows your macOS.")
+                    .font(.system(size: 18.5)).foregroundStyle(.white.opacity(0.8)).lineSpacing(4)
+                    .multilineTextAlignment(.center).frame(width: 760)
+            }
+            .frame(width: size.width).offset(y: 122)
+            ForEach(Array(styles.enumerated()), id: \.offset) { i, style in
+                let x = (size.width - rowWidth) / 2 + CGFloat(i) * (tileWidth + gap)
+                LookTile(style: style, model: models[i], scale: scale, height: heights[i], canvas: size, variant: 3)
+                    .offset(x: x, y: top)
+                VStack(spacing: 2) {
+                    Text(style.name).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.white)
+                    Text(short[style] ?? "").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(width: tileWidth + gap)
+                .offset(x: x - gap / 2, y: top + (heights.max() ?? 600) * scale + 12)
+            }
+        }, size: size, to: dir + "/looks.png")
+
+        // The brightness bars: the two squares on top, the four bars below, each named.
+        let state = HUDLevel()
+        state.level = 10.5 / 16
+        let x0 = size.width - 66 - 424
+        func caption(_ text: String) -> some View {
+            Text(text).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+        }
+        let rows: [(BarStyle, String)] = [(.macintosh, "Macintosh"), (.platinum, "Platinum"), (.tahoe, "Tahoe"), (.segmented, "macOS 27")]
+        save(ZStack(alignment: .topLeading) {
+            Wallpaper(variant: 0)
+            Headline(eyebrow: "Brightness bar looks", title: "The bar gets\na look, too.",
+                     text: "From the frosted square of OS X 10.10 to macOS 15, and Aqua's before it, to the bars of macOS 26 and 27. The first Macintosh and Mac OS 8 and 9 had none on screen, so theirs are new, drawn in the style of their day. Pick one, or let it follow the panel.")
+                .frame(width: 400, alignment: .leading)
+                .offset(x: 66, y: 140)
+            BarTile(style: .aqua, state: state, canvas: size, variant: 0).offset(x: x0, y: 42)
+            caption("Aqua").frame(width: 200).offset(x: x0, y: 250)
+            BarTile(style: .yosemite, state: state, canvas: size, variant: 0).offset(x: x0 + 224, y: 42)
+            caption("Yosemite").frame(width: 200).offset(x: x0 + 224, y: 250)
+            ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
+                let y = 298 + CGFloat(i) * 78
+                BarTile(style: row.0, state: state, canvas: size, variant: 0).offset(x: x0, y: y)
+                caption(row.1).frame(height: row.0.size.height).offset(x: x0 + 312, y: y)
+            }
+        }, size: size, to: dir + "/bars.png")
+    }
+
     private static func demoReleases(including future: String?) -> [Release] {
         let f = ISO8601DateFormatter()
         let base = "https://github.com/Ranbo-codez/Prism/releases/download"

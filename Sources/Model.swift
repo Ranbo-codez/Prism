@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 enum Page: Equatable {
-    case main, builtIn, external(CGDirectDisplayID), iPad, options, advanced, updates
+    case main, builtIn, external(CGDirectDisplayID), iPad, options, advanced, updates, panelLook, barLook
 }
 
 enum IPadMode: Equatable { case off, extended, mirrored, connecting }

@@ -937,8 +937,45 @@ enum DevTools {
         check(wrongType?.batteryLimit == 10 && wrongType?.showIPad == false, "a value of the wrong type → that one default, others kept")
         var all = PrismSettings()
         all.batteryLimit = 25; all.idleSleep = 15; all.softwareOnly = true; all.icon = "rainbow"; all.shortcut = .ctrlOptCmdP
+        all.panelStyle = .platinum; all.barStyle = .tahoe; all.matchStyles = false
         let round = try? JSONDecoder().decode(PrismSettings.self, from: JSONEncoder().encode(all))
         check(round == all, "every setting survives save → load")
+
+        // Looks: defaults, unknown names from a newer version, and keeping the two looks to the same years.
+        check(PrismSettings.defaults.panelStyle == .automatic && PrismSettings.defaults.barStyle == .automatic
+              && PrismSettings.defaults.matchStyles, "both looks start on Automatic, matched")
+        let future = decode(#"{"panelStyle":"visionOS","barStyle":"hologram","matchStyles":false}"#)
+        check(future?.panelStyle == .automatic && future?.barStyle == .automatic && future?.matchStyles == false,
+              "a look this version doesn't know → Automatic, other settings kept")
+        var look = PrismSettings()
+        look.choosePanel(.platinum)
+        check(look.barStyle == .platinum, "matched: Platinum panel → Platinum bar")
+        look.choosePanel(.leopard)
+        check(look.barStyle == .aqua, "matched: Leopard panel → the Mac OS X bar of its years")
+        look.chooseBar(.aqua)
+        check(look.panelStyle == .leopard, "matched: picking that bar again keeps the Leopard panel (same years)")
+        look.chooseBar(.yosemite)
+        check(look.panelStyle == .yosemite, "matched: Yosemite bar → Yosemite panel")
+        look.choosePanel(.bigSur)
+        check(look.barStyle == .yosemite, "matched: Big Sur panel → the frosted square it had")
+        look.chooseBar(.macintosh)
+        check(look.panelStyle == .macintosh, "matched: Macintosh bar → Macintosh panel")
+        look.matchStyles = false
+        look.choosePanel(.glass)
+        check(look.panelStyle == .glass && look.barStyle == .macintosh, "not matched: the panel changes alone")
+        look.chooseBar(.tahoe)
+        check(look.panelStyle == .glass && look.barStyle == .tahoe, "not matched: the bar changes alone")
+        look.matchStyles = true
+        look.choosePanel(.automatic)
+        check(look.barStyle == .automatic, "matched: Automatic panel → Automatic bar")
+        let own = BarStyle.forRunningSystem
+        look.chooseBar(own)
+        check(look.panelStyle == .automatic || look.panelStyle == own.matchingPanels[0],
+              "matched: picking this Mac's own bar keeps an Automatic panel that already matches")
+        check(PanelStyle.allCases.filter { $0 != .automatic }.allSatisfy { !$0.matchingBar.matchingPanels.isEmpty },
+              "every panel look has a bar look, and back")
+        check(BarStyle.allCases.allSatisfy { $0.resolved != .automatic && $0.size.width > 0 } && PanelStyle.automatic.resolved != .automatic,
+              "Automatic always resolves to a real look")
         // Lid-closed rules with each battery limit (pure logic: nothing touches the real sleep setting).
         typealias Case = (limit: Int, onAC: Bool, percent: Int?, hold: Bool, why: String)
         let cases: [Case] = [

@@ -27,6 +27,9 @@ if arguments.contains("--selftest-scroll") {
 if arguments.contains("--selftest-updates") {
     MainActor.assumeIsolated { DevTools.updatesTest() }; exit(0)
 }
+if let dir = argument(after: "--render-looks") {
+    MainActor.assumeIsolated { DevTools.renderLooks(dir: dir) }; exit(0)
+}
 if let dir = argument(after: "--render-cards") {
     MainActor.assumeIsolated { DevTools.renderCards(dir: dir) }; exit(0)
 }

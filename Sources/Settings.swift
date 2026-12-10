@@ -32,6 +32,14 @@ struct PrismSettings: Codable, Equatable {
     var showBrightnessHUD = true
     var hudPosition = HUDPosition.topCenter
 
+    // Look
+    /// How the panel is drawn: today's look, or a past Mac's.
+    var panelStyle = PanelStyle.automatic
+    /// How the brightness bar is drawn.
+    var barStyle = BarStyle.automatic
+    /// Choosing one look moves the other to the same years.
+    var matchStyles = true
+
     // Updates
     /// Ask GitHub for new versions now and then. Off: Prism never connects to the internet.
     var checkForUpdates = true
@@ -58,6 +66,19 @@ struct PrismSettings: Codable, Equatable {
     static let batteryRange = 5...80
     static let floorRange = 0.02...0.40
     static let stepChoices = [8, 16, 32]
+
+    /// Picks a panel look; with the looks matched, the bar moves to the same years.
+    mutating func choosePanel(_ style: PanelStyle) {
+        panelStyle = style
+        if matchStyles { barStyle = style.matchingBar }
+    }
+
+    /// Picks a bar look; with the looks matched, the panel moves to the same years unless it's already there.
+    mutating func chooseBar(_ style: BarStyle) {
+        barStyle = style
+        let fits = style.matchingPanels.contains(panelStyle) || (style != .automatic && style.matchingPanels.contains(panelStyle.resolved))
+        if matchStyles && !fits { panelStyle = style.matchingPanels[0] }
+    }
 
     /// The settings in force; Model keeps this in step with what the panel shows.
     static var current = load()
@@ -96,6 +117,7 @@ extension PrismSettings {
         if upKeyCombo?.isAllowed == false { upKeyCombo = nil }
         if downKeyCombo?.isAllowed == false { downKeyCombo = nil }
         read(.showBrightnessHUD, &showBrightnessHUD); read(.hudPosition, &hudPosition)
+        read(.panelStyle, &panelStyle); read(.barStyle, &barStyle); read(.matchStyles, &matchStyles)
         read(.checkForUpdates, &checkForUpdates); read(.showUpdateNotice, &showUpdateNotice); read(.autoInstallUpdates, &autoInstallUpdates)
         read(.icon, &icon); read(.showLevelInMenuBar, &showLevelInMenuBar); read(.shortcut, &shortcut)
         read(.showAppearance, &showAppearance); read(.showIPad, &showIPad); read(.showLidClosed, &showLidClosed)

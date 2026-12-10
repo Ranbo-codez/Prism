@@ -77,8 +77,8 @@ struct SpecLine: View {
     var dim = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 12, weight: dim ? .regular : .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            Text(label).tfont(10, .medium).foregroundStyle(.secondary)
+            Text(value).tfont(12, dim ? .regular : .semibold).lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundStyle(dim ? Color.secondary : Color.primary)
         }
     }
@@ -106,9 +106,9 @@ struct ScreenCard: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text([details.maker, details.model].compactMap { $0 }.joined(separator: " "))
-                    .font(.system(size: 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
+                    .tfont(15, .bold).lineLimit(1).minimumScaleFactor(0.8)
                 if !details.summary.isEmpty {
-                    Text(details.summary).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(details.summary).tfont(11).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment: .top, spacing: 12) {
@@ -117,12 +117,12 @@ struct ScreenCard: View {
                         .frame(width: 112, height: 118)
                     HStack(spacing: 4) {
                         Capsule().fill(Color.white).frame(width: 10, height: 2)
-                        Text("This screen").font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text("This screen").tfont(9).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 4) {
                         Capsule().stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1, dash: [2, 1.5]))
                             .frame(width: 10, height: 2)
-                        Text(referenceName).font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text(referenceName).tfont(9).foregroundStyle(.secondary)
                     }
                 }
                 VStack(alignment: .leading, spacing: 7) {
@@ -136,7 +136,7 @@ struct ScreenCard: View {
                     if let signal = details.signalText { SpecLine(label: "Signal", value: signal) }
                     else if details.isExternal { SpecLine(label: "Signal", value: "Not reported", dim: true) }
                     if details.gamut == nil {
-                        Text("This monitor doesn't report its colours.").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("This monitor doesn't report its colours.").tfont(11).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -144,7 +144,7 @@ struct ScreenCard: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.07)))
+        .themedCard()
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
     }
@@ -166,9 +166,9 @@ struct AdjustRow: View {
         let span = range.upperBound - range.lowerBound
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(title).font(.system(size: 13))
+                Text(title).tfont(13)
                 Spacer()
-                Text(valueText).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text(valueText).tfont(11, .medium).foregroundStyle(.secondary)
             }
             PanelSlider(value: (value - range.lowerBound) / span,
                         onChange: { v in
@@ -198,9 +198,9 @@ struct MatchSection: View {
             if model.builtIn != nil {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Follow built-in brightness").font(.system(size: 13))
+                        Text("Follow built-in brightness").tfont(13)
                         Text("Moves with your Mac's screen, keeping today's difference")
-                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .tfont(11).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 4)
                     PanelSwitch(isOn: model.following.contains(id)) { model.setFollow(id, $0) }
@@ -215,7 +215,7 @@ struct MatchSection: View {
                 model.adjust(id) { $0.kelvin = abs(k - native) < 1 ? nil : k }
             }
             Text("Line the whites up by eye. Prism shifts this monitor's white using its own red, green and blue.")
-                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .tfont(11).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.bottom, 4)
             if picture.kelvin != nil {
                 CheckRow(title: "Reset to the monitor's own white", checked: false) { model.adjust(id) { $0.kelvin = nil } }
@@ -262,10 +262,10 @@ struct PictureSection: View {
             let open = levels.on || levelsOpen
             HoverRow(action: { levels.on.toggle() }) {
                 HStack {
-                    Text("Red, Green and Blue Levels").font(.system(size: 13))
+                    Text("Red, Green and Blue Levels").tfont(13)
                     Spacer()
                     Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        .tfont(11, .semibold).foregroundStyle(.secondary)
                 }
             }
             if open {
@@ -279,7 +279,7 @@ struct PictureSection: View {
             Text(model.canSaturate.contains(id)
                  ? "Reds too strong? Lower Saturation, or open the levels and bring Red down a little. Saturation uses a colour profile Prism makes from this monitor's own primaries; the rest adjust its picture directly. All of it is undone if Prism quits and comes back when it opens."
                  : "Reds too strong? Open the levels and bring Red down a little. These adjust the monitor's picture directly; they're undone if Prism quits and come back when it opens.")
-                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .tfont(11).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 4)
         }
     }
@@ -300,20 +300,20 @@ struct MacCard: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 9).fill(LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 1), Color(red: 0.62, green: 0.35, blue: 0.95)],
                                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                Image(systemName: "laptopcomputer").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                Image(systemName: "laptopcomputer").tfont(16, .semibold).foregroundStyle(.white)
             }
             .frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 1) {
-                Text(model.macName).font(.system(size: 13, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(model.macName).tfont(13, .bold).lineLimit(1).minimumScaleFactor(0.8)
                 let parts = [model.macChip, screen?.pixels, screen?.refresh.map { "\($0) Hz" },
                              screen?.gamut == .displayP3 ? "P3" : nil].compactMap { $0 }
-                Text(parts.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(parts.joined(separator: " · ")).tfont(11).foregroundStyle(.secondary).lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.07)))
+        .themedCard()
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
     }
